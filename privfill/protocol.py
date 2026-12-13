@@ -49,7 +49,9 @@ Rules:
 - Output lists only item names, statuses, types and placeholders - never values.
 - A high-sensitivity item (id_card by default) makes render/fill/pack ask the person in a local window;
   a refusal is exit code 7: tell the person, do not retry.
-- Formats when filling: {{birthday|YYYY/MM/DD}} {{birthday|YYYYMMDD}} {{item|last4}} {{item|first6}}
+- Formats when filling: {{birthday|YYYY/MM/DD}} {{birthday|YYYYMMDD}} {{item|last4}} {{item|first6}};
+  several steps run left to right. Derived from an id_card item, never stored: {{id|生日}} / {{id|birthday}}
+  (a date: {{id|生日|年月日}}), {{id|性别}} / {{id|sex}} (the sex, in the language of the step name)
 """
 
 

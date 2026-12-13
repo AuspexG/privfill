@@ -40,7 +40,9 @@ ever contains a value.
                                          standard input; exit 0 to allow, 2 to deny
 
 Put --json before the subcommand for a single JSON object as output.
-Placeholders: {{item}}, {{item|YYYY/MM/DD}}, {{item|last4}}, {{item|first6}}
+Placeholders: {{item}}, {{item|YYYY/MM/DD}}, {{item|last4}}, {{item|first6}};
+              steps chain left to right. From an id_card item: {{item|生日}} or
+              {{item|birthday}} (a date, e.g. {{item|生日|年月日}}), {{item|性别}} or {{item|sex}}
 
 Exit codes: 0 ok, 1 usage or runtime error, 2 unknown item or bad format,
             3 cancelled by the person, 4 invalid protocol,

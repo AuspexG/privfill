@@ -47,6 +47,10 @@ Placeholders take an optional format, so the user never has to enter the same de
 | `{{date of birth\|YYYY/MM/DD}}` | 2005/03/04 |
 | `{{date of birth\|D.M.YYYY}}` | 4.3.2005 |
 | `{{phone\|last4}}`, `{{phone\|first3}}` | last four / first three characters |
+| `{{ID number\|birthday\|YYYY/MM/DD}}`, `{{身份证号\|生日\|年月日}}` | the birthday held in an ID number |
+| `{{ID number\|sex}}`, `{{身份证号\|性别}}` | the sex held in an ID number, in the language of the step |
+
+Steps run left to right. `birthday`/`生日` and `sex`/`性别` work only on an `id_card` item and must come right after the item name; they are computed when filling, never stored, so do not ask the user to enter a birthday or sex that their ID number already holds. They ask for the same confirmation as the ID number itself. The report names them as `sex x1 (derived from ID number)`.
 
 To bundle outputs into a zip archive whose name contains a detail:
 

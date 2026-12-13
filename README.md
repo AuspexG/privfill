@@ -107,6 +107,10 @@ The same stored detail can come out in different shapes, chosen by the assistant
 | `{{date of birth\|D.M.YYYY}}` | `4.3.2005` |
 | `{{date of birth\|年月日}}` | `2005年3月4日` |
 | `{{phone\|last4}}` | `8000` |
+| `{{ID number\|birthday\|YYYY/MM/DD}}` | the birthday held in the ID number: `2005/03/04` |
+| `{{ID number\|sex}}` | the sex held in the ID number: `male` or `female` (`{{ID number\|性别}}`: `男` or `女`) |
+
+Steps run left to right. `birthday` and `sex` work only on an ID number item (type `id_card`); they are computed when filling and never stored, and they ask for the same confirmation as the ID number itself. The report says `sex x1 (derived from ID number)`, never the value.
 
 ## Commands
 
@@ -200,6 +204,7 @@ What is left:
 | `manager_ui.py` | the manager window (PyQt6) and its off-screen test hook |
 | `form.py` | the entry form and the passphrase dialog (PyQt6, with a Tk fallback) |
 | `filling.py` | placeholders, formats and the file types they are filled in |
+| `derive.py` | derived values: the birthday and sex held in an ID number, computed when filling |
 | `pdfform.py` | placeholders in the fields of a PDF form (needs `pypdf`) |
 | `texts.py` | the usage text and the form's strings in each language |
 | `packing.py` | bundling files into a zip archive |

@@ -26,6 +26,9 @@ GRANT_SECONDS = 600
 GRANTS_FILE = "grants.json"
 DECLINED = 7  # exit code: the person declined the use of a high-sensitivity item
 STAND_IN = "2000-01-01"  # fits every format: a date, and long enough for first/last N
+# An id_card item's stand-in has an ID number's shape and a real embedded date, so a derivation
+# (`{{身份证号|性别}}`) succeeds on it and the placeholders after it are seen too. Region 99 is not assigned.
+STAND_IN_BY_TYPE = {"id_card": "990101200001010014"}
 
 
 def default_level(type_):
@@ -47,26 +50,31 @@ def levels(store):
 class Recorder:
     """A stand-in store: answers every item it has with a value that is not the item's, and notes which were asked for."""
 
-    def __init__(self, names):
-        self.known, self.used = set(names), set()
+    def __init__(self, entries):
+        self.types = dict(entries)
+        self.used = set()
 
     def read(self, name):
-        if name not in self.known:
+        if name not in self.types:
             return None
         self.used.add(name)
-        return STAND_IN
+        return STAND_IN_BY_TYPE.get(self.types[name], STAND_IN)
 
     def names(self):
-        return sorted(self.known)
+        return sorted(self.types)
+
+    def entries(self):
+        return sorted(self.types.items())
 
 
 def items_used(store, files=(), texts=()):
     """The names of the items a fill of these files and these texts (paths with placeholders) would read.
+    A derived use (`{{身份证号|性别}}`) counts as a use of the item it is derived from.
 
     No value is read: the files are filled, as scratch copies in a private directory, with stand-ins.
     A file that cannot be filled is passed over; the real run reports it.
     """
-    rec = Recorder(store.names())
+    rec = Recorder(store.entries() if hasattr(store, "entries") else [(n, "text") for n in store.names()])
     for t in texts:
         try:
             sub(t, rec)

@@ -5,6 +5,7 @@ import zipfile
 from xml.sax.saxutils import escape
 
 from .atomic import atomic_write
+from .derive import derivation, derive
 
 PH = re.compile(r"\{\{\s*([^{}\s][^{}]*?)\s*\}\}")
 OFFICE = (".docx", ".xlsx", ".pptx")
@@ -51,17 +52,45 @@ def apply_format(value, fmt):
     raise Missing("format {} does not apply to this item (date formats need a date item)", fmt)
 
 
+def item_type(store, name):
+    """The entry type of an item; "text" for a store that keeps no types."""
+    entries = store.entries() if hasattr(store, "entries") else ()
+    return dict(entries).get(name, "text")
+
+
+def derived_key(source, step):
+    """How a derived use is counted and logged: `source|step`, which no item name can be (names hold no |)."""
+    return f"{source}|{step}"
+
+
 def resolve(m, store, counter=None):
-    """The value for one placeholder match, read from the store."""
-    key, _, fmt = m.group(1).partition("|")
-    key = key.strip()
+    """The value for one placeholder match, read from the store.
+
+    `{{item|step|step}}`: the steps run left to right on the item's value. A derivation (derive.py)
+    must be the first step and needs an id_card item; the formats after it reshape its result.
+    """
+    key, *steps = [s.strip() for s in m.group(1).split("|")]
+    steps = [s for s in steps if s]  # an empty step changes nothing, as `{{item|}}` always did
     value = store.read(key)
     if value is None:
         raise Missing("there is no item named {}", key)
-    v = apply_format(value, fmt) if fmt else value
+    counted = key
+    for i, step in enumerate(steps):
+        d = derivation(step)
+        if d is None:
+            value = apply_format(value, step)
+            continue
+        if i:
+            raise Missing("step {} derives from an ID number and must come right after the item name", step)
+        if item_type(store, key) != "id_card":
+            raise Missing("step {} derives from an ID number and applies only to an id_card item", step)
+        value = derive(*d, value)
+        if value is None:
+            raise Missing("the ID number item {} does not hold a real date of birth", key)
+        counted = derived_key(key, step)
     if counter is not None:
-        counter[key] = counter.get(key, 0) + 1
-    return v
+        counter[counted] = counter.get(counted, 0) + 1
+    return value
 
 
 def sub(text, store, enc=lambda s: s, counter=None, pattern=PH):

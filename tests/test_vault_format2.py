@@ -26,8 +26,10 @@ from format1 import FIXTURE, fixture, write_format1  # noqa: E402
 from privfill.keyring import FakeService, KeyringUnlock  # noqa: E402
 from privfill.manager import Manager  # noqa: E402
 from privfill.store import Damaged  # noqa: E402
-from privfill.vault import (BACKUP_DIR, SELF, SUBJECT, Ambiguous, PassphraseUnlock, VaultStore,  # noqa: E402
-                            canonical)
+from privfill import vault as vault_module  # noqa: E402
+from privfill.store import StoreError  # noqa: E402
+from privfill.vault import (BACKUP_DIR, NOT_MIGRATED, SELF, SUBJECT, Ambiguous, PassphraseUnlock,  # noqa: E402
+                            VaultStore, canonical)
 
 TOOL = os.path.join(ROOT, "privfill.py")
 PASSPHRASE, ITEMS, TAG, TAG_PARTS = fixture()
@@ -306,6 +308,189 @@ class TestRestoringTheOldVault(Case):
         self.store().restore(migrated)
         self.assertEqual(self.vault()["privfill_vault"], 2)
         self.assertEqual(self.store().read("phone"), VALUES["phone"])
+
+
+class TestTheOldFileIsKeptBeforeItIsReplaced(Case):
+    """The migration replaces the format 1 file only once its copy is on disk and holds the same bytes.
+    Each failure of the backup step must stop the migration with the old file untouched."""
+
+    def pinned_path(self):
+        return os.path.join(self.dir, "store", BACKUP_DIR, f"vault-{FIXTURE_VERSION}-format1.json")
+
+    def assert_not_migrated(self, original, injected):
+        store = self.store()
+        with injected:
+            with self.assertRaises(Damaged) as caught:
+                store.read("name")
+        self.assertEqual(str(caught.exception), NOT_MIGRATED)
+        self.assertEqual(self.bytes(), original)
+        self.assertEqual(self.vault()["privfill_vault"], 1)
+        self.assertIsNone(store.notice, "no note may claim that the old file was kept")
+        self.assertEqual(glob.glob(os.path.join(self.dir, "store", BACKUP_DIR, "*")), [])
+        self.assertEqual(glob.glob(os.path.join(self.dir, "store", ".*tmp*")), [])
+        # Once the fault is gone, the next unlock migrates and keeps the backup.
+        self.assertEqual(self.store().read("name"), VALUES["name"])
+        with open(self.pinned_path(), "rb") as f:
+            self.assertEqual(f.read(), original)
+
+    def test_failing_to_read_the_old_file_again_for_the_backup_stops_the_migration(self):
+        original = self.copy_fixture()
+
+        def unreadable(src, dst, *args, **kw):
+            raise PermissionError("injected: the old file cannot be read again")
+
+        self.assert_not_migrated(original, mock.patch.object(vault_module.shutil, "copyfile", unreadable))
+
+    def test_a_short_copy_stops_the_migration(self):
+        original = self.copy_fixture()
+        real = shutil.copyfile
+
+        def short(src, dst, *args, **kw):
+            real(src, dst)
+            with open(dst, "r+b") as f:
+                f.truncate(os.path.getsize(dst) // 2)
+
+        self.assert_not_migrated(original, mock.patch.object(vault_module.shutil, "copyfile", short))
+
+    def test_failing_to_write_the_backup_stops_the_migration(self):
+        original = self.copy_fixture()
+        real = vault_module.atomic_write
+
+        def full(path, writer):
+            if path == self.pinned_path():
+                raise OSError(28, "injected: no space left on device")
+            real(path, writer)
+
+        self.assert_not_migrated(original, mock.patch.object(vault_module, "atomic_write", full))
+
+    def test_failing_to_read_the_backup_back_stops_the_migration(self):
+        original = self.copy_fixture()
+        real = VaultStore._bytes
+
+        def bytes_of(path):
+            if path == self.pinned_path():
+                raise OSError(5, "injected: input/output error")
+            return real(path)
+
+        self.assert_not_migrated(original, mock.patch.object(VaultStore, "_bytes", staticmethod(bytes_of)))
+
+    def test_failing_to_read_the_old_file_before_the_backup_stops_the_migration(self):
+        original = self.copy_fixture()
+        real = VaultStore._bytes
+        calls = []
+
+        def bytes_of(path):
+            calls.append(path)
+            if path == self.path and calls.count(self.path) == 3:  # unlock, the re-read under the lock, then this
+                raise OSError(5, "injected: input/output error")
+            return real(path)
+
+        self.assert_not_migrated(original, mock.patch.object(VaultStore, "_bytes", staticmethod(bytes_of)))
+
+    def test_a_backup_directory_that_cannot_be_made_stops_the_migration(self):
+        original = self.copy_fixture()
+        with open(os.path.join(self.dir, "store", BACKUP_DIR), "w") as f:
+            f.write("not a directory")
+        with self.assertRaises(Damaged) as caught:
+            self.store().read("name")
+        self.assertEqual(str(caught.exception), NOT_MIGRATED)
+        self.assertEqual(self.bytes(), original)
+
+    def test_a_different_pinned_backup_of_that_version_is_never_overwritten(self):
+        original = self.copy_fixture()
+        os.makedirs(os.path.join(self.dir, "store", BACKUP_DIR))
+        write_format1(self.pinned_path(), [("name", "text", "Someone Else")], PassphraseUnlock(lambda k: "x", cost=2 ** 10))
+        with open(self.pinned_path(), "rb") as f:
+            other = f.read()
+        with self.assertRaises(Damaged) as caught:
+            self.store().read("name")
+        self.assertIn("never overwritten", str(caught.exception))
+        self.assertEqual(self.bytes(), original)
+        with open(self.pinned_path(), "rb") as f:
+            self.assertEqual(f.read(), other)
+
+    def test_an_identical_pinned_backup_from_an_earlier_attempt_is_kept(self):
+        original = self.copy_fixture()
+        os.makedirs(os.path.join(self.dir, "store", BACKUP_DIR))
+        with open(self.pinned_path(), "wb") as f:
+            f.write(original)
+        self.assertEqual(self.store().read("name"), VALUES["name"])
+        self.assertEqual(self.vault()["privfill_vault"], 2)
+
+
+class TestBackupsThatShareAVersion(Case):
+    """A vault made anew in the same place counts its versions from 1 again, so a rotated backup and
+    the pinned one from before the upgrade can carry the same number. Neither may hide the other, and
+    when it cannot be told which belongs to the current vault, the person names one."""
+
+    OTHER = [("name", "text", "Someone Else"), ("phone", "phone", "13700137000")]
+
+    def setUp(self):
+        super().setUp()
+        self.copy_fixture()
+        self.store().read("name")  # migrate: the pinned backup is version FIXTURE_VERSION
+        other = os.path.join(self.dir, "other", "vault.json")
+        write_format1(other, self.OTHER, PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10),
+                      version=FIXTURE_VERSION)
+        shutil.copyfile(other, os.path.join(self.dir, "store", BACKUP_DIR, f"vault-{FIXTURE_VERSION}.json"))
+
+    def lose_current(self):
+        os.unlink(self.path)
+
+    def labels(self):
+        return [(b["label"], b["before_format_2"]) for b in self.store().kept()]
+
+    def test_both_are_listed_under_labels_of_their_own(self):
+        self.lose_current()
+        listed = self.labels()
+        self.assertIn((f"{FIXTURE_VERSION}-format1", True), listed)
+        self.assertIn((f"{FIXTURE_VERSION}-regular", False), listed)
+        self.assertEqual(self.store().pinned(), {FIXTURE_VERSION})
+
+    def test_a_bare_version_is_refused_when_the_current_vault_is_missing(self):
+        self.lose_current()
+        with self.assertRaises(StoreError) as caught:
+            self.store().restore(FIXTURE_VERSION)
+        message = str(caught.exception)
+        self.assertIn(f"restore {FIXTURE_VERSION}-format1", message)
+        self.assertIn(f"restore {FIXTURE_VERSION}-regular", message)
+        self.assert_no_value(message)
+        self.assertFalse(os.path.exists(self.path), "nothing may be restored before the person chooses")
+
+    def test_a_bare_version_is_refused_when_the_current_vault_is_damaged(self):
+        with open(self.path, "w", encoding="utf8") as f:
+            f.write("{ damaged")
+        with self.assertRaises(StoreError):
+            self.store().restore(FIXTURE_VERSION)
+        self.assertEqual(self.raw(), "{ damaged")
+
+    def test_the_backup_from_before_the_upgrade_can_be_named(self):
+        self.lose_current()
+        self.assertEqual(self.store().restore(f"{FIXTURE_VERSION}-format1"), len(ITEMS))
+        reader = self.store(history=False)
+        self.assertEqual([reader.read(n) for n, _, _ in ITEMS], [v for _, _, v in ITEMS])
+
+    def test_the_other_backup_can_be_named(self):
+        self.lose_current()
+        self.assertEqual(self.store().restore(f"{FIXTURE_VERSION}-regular"), len(self.OTHER))
+        self.assertEqual(self.store(history=False).read("name"), "Someone Else")
+
+    def test_the_one_that_belongs_to_the_current_vault_is_meant_by_a_bare_version(self):
+        self.store().restore(FIXTURE_VERSION)
+        self.assertEqual(self.store(history=False).read("name"), VALUES["name"])
+
+    def test_two_backups_of_the_current_vault_with_one_version_need_a_name(self):
+        pinned = os.path.join(self.dir, "store", BACKUP_DIR, f"vault-{FIXTURE_VERSION}-format1.json")
+        shutil.copyfile(pinned, os.path.join(self.dir, "store", BACKUP_DIR, f"vault-{FIXTURE_VERSION}.json"))
+        before = self.bytes()
+        with self.assertRaises(StoreError):
+            self.store().restore(FIXTURE_VERSION)
+        self.assertEqual(self.bytes(), before)
+
+    def test_a_label_for_a_backup_that_is_not_there_is_refused(self):
+        for label in (f"{FIXTURE_VERSION + 1}-format1", "1-regular", "x", f"{FIXTURE_VERSION}-format2", ""):
+            with self.assertRaises(StoreError, msg=label):
+                self.store().restore(label)
 
 
 # A child process that opens the vault as the program does, waits for the others, then does one thing.
@@ -651,6 +836,49 @@ class TestCommandsOnAnOldVault(Case):
         rc, out = self.tool("render", self.file("m2.md", self.MASTER), self.file("o.md"))
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.rendered("o.md"), self.EXPECTED)
+
+    def test_restore_asks_which_backup_when_two_share_a_version_and_the_vault_is_gone(self):
+        rc, out = self.tool("fill", self.file("m.md", "{{name}}"))
+        self.assertEqual(rc, 0, out)
+        other = os.path.join(self.dir, "other", "vault.json")
+        write_format1(other, [("name", "text", "Someone Else")], PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10))
+        shutil.copyfile(other, os.path.join(self.dir, "store", BACKUP_DIR, f"vault-{FIXTURE_VERSION}.json"))
+        os.unlink(self.path)
+        rc, out = self.tool("--json", "restore")
+        labels = {b["label"]: b["before_format_2"] for b in json.loads(out)["backups"]}
+        self.assertEqual(labels, {f"{FIXTURE_VERSION}-format1": True, f"{FIXTURE_VERSION}-regular": False})
+        rc, out = self.tool("restore", str(FIXTURE_VERSION))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"restore {FIXTURE_VERSION}-format1", out)
+        self.assertFalse(os.path.exists(self.path))
+        rc, out = self.tool("restore", f"{FIXTURE_VERSION}-format1")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.tool("render", self.file("m2.md", self.MASTER), self.file("o.md"))
+        self.assertEqual((rc, self.rendered("o.md")), (0, self.EXPECTED), out)
+
+    def test_a_backup_that_cannot_be_kept_stops_the_command_and_leaves_the_old_vault(self):
+        with open(os.path.join(self.dir, "store", BACKUP_DIR), "w") as f:
+            f.write("not a directory")
+        before = self.bytes()
+        rc, out = self.tool("render", self.file("m.md", "{{name}}"), self.file("o.md"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("was not upgraded to format 2", out)
+        self.assertNotIn("Note:", out)
+        self.assertEqual(self.bytes(), before)
+        self.assertFalse(os.path.exists(self.file("o.md")))
+
+    def test_the_upgrade_is_reported_even_when_the_command_then_fails(self):
+        """Removing the only unlock method is refused after the unlock has already migrated the vault."""
+        os.unlink(self.path)
+        write_format1(self.path, ITEMS, PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10))
+        rc, out = self.tool("unlock", "remove", "passphrase")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("only way to unlock", out)
+        self.assertIn("Note: the vault was upgraded to format 2", out)
+        self.assertIn("restore 3-format1", out)
+        self.assertEqual(self.vault()["privfill_vault"], 2)
+        rc, out = self.tool("unlock", "remove", "passphrase")
+        self.assertNotIn("upgraded", out)
 
     def test_a_form_entry_on_an_old_vault_migrates_and_stores(self):
         spec = json.dumps({"fields": [{"name": "nickname"}]})

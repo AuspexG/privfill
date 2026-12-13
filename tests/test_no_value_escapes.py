@@ -177,6 +177,18 @@ class World:
         rc, _, _ = self.run_tool(["render", "master.md", "out/first.md"])
         self.case.assertEqual(rc, 0, "migrating the format 1 vault failed")
 
+    def backups_blocked(self):
+        """The backups directory cannot be made, so the format 1 file cannot be kept: no migration."""
+        shutil.rmtree(self.path("store", "backups"), ignore_errors=True)
+        self.write("store/backups", STORED["name"])
+
+    def backup_numbers_clash(self):
+        """A rotated backup of another vault numbered like the pinned one, and no current vault."""
+        write_format1(self.path("other", "vault.json"), [("name", "text", REFUSED["name"])],
+                      PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10))
+        shutil.copyfile(self.path("other", "vault.json"), self.path("store", "backups", "vault-3.json"))
+        os.unlink(self.data)
+
     def store_from_a_newer_version(self):
         with open(self.data, encoding="utf8") as f:
             vault = json.load(f)
@@ -371,6 +383,7 @@ SCENARIOS = {
         scenario("render", "master.md", "out/" + "{{id number}}" * 40 + ".md"),  # name too long
         *with_broken_store("render", "master.md", "out/{{name}}.md"),
         *with_other_formats("render", "id-master.md", "out/{{name}}.md", env=CONFIRM_YES),
+        scenario("render", "master.md", "out/{{name}}.md", before=["format1_store", "backups_blocked"]),
     ],
     "fill": [
         scenario("fill", "id-master.md", env=CONFIRM_NO),
@@ -416,6 +429,8 @@ SCENARIOS = {
         *with_broken_store("unlock", "change", "passphrase"),
         *with_other_formats("unlock"),
         *with_other_formats("unlock", "add", "keyring", env=FAKE_KEYRING),
+        scenario("unlock", "remove", "passphrase", before="format1_store"),
+        scenario("unlock", "remove", "passphrase", before=["format1_store", "backups_blocked"]),
     ],
     # Every file of the world holds values in some form; the names and paths do too.
     "audit": [
@@ -463,6 +478,8 @@ SCENARIOS = {
         *with_other_formats("restore"),
         *with_other_formats("restore", "3"),
         scenario("restore", "3", before=["format1_store_migrated", "alter_store"]),
+        *(scenario("restore", *a, before=["format1_store_migrated", "backup_numbers_clash"])
+          for a in ([], ["3"], ["3-format1"], ["3-regular"], ["3-format2"], ["{{name}}-format1"])),
     ],
     "verify": [
         scenario("verify"),

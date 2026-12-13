@@ -119,7 +119,7 @@ privfill.py render <母版> <成品路径>   填充母版的副本
 privfill.py fill <文件>...             就地填充
 privfill.py pack <压缩包> <文件>...    把文件打包成 zip
 privfill.py verify                     检查操作日志是否被改动
-privfill.py restore [<版本>]           列出保险库的备份（包括升级前的那份），或恢复其中一个
+privfill.py restore [<标签>]           列出保险库的备份（包括升级前的那份），或恢复其中一个
 privfill.py migrate [<旧文件>]         把旧版本的明文数据文件移入保险库
 privfill.py audit <路径>...            在文件里查找已存的值（只报项目名和次数）
 privfill.py audit --transcripts        在助手的会话记录里查找

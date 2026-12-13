@@ -86,11 +86,12 @@ The first command of this version that unlocks a format 1 vault migrates it, bef
 2. It takes the writers' lock and reads the file again. If another process migrated it meanwhile, that result is used and nothing else happens: two commands unlocking an old vault at once migrate it once.
 3. It builds the format 2 vault in memory: each item keeps its name as its attribute, its type, update time and sensitivity, gets a new item identity, the subject `self`, order 1 and no preferred mark, and is encrypted again under the new associated data. The identity, the version and the unlock entries are kept, so the keyring entry, the passphrase and any confirmation granted before the migration still work. The subjects table gets `self` with the aliases `本人` and `self`.
 4. It reads every item of the new vault back the way the commands will, and compares it with the old value, the attribute list and the sensitivity levels. On any difference it stops with exit code 1 and changes nothing.
-5. It copies the format 1 file to `backups/vault-<version>-format1.json` and saves the format 2 vault as the next version, in one atomic replace.
+5. It copies the format 1 file to `backups/vault-<version>-format1.json`, flushes the copy to disk, reads it back and compares it with the bytes it checked in step 1. If the copy cannot be made, made in full or read back, it removes the copy and stops with exit code 1; the old file stays as it is and no note claims a backup. A pinned backup that already exists under that name is never overwritten: if it holds another file, the migration stops and asks for it to be moved away.
+6. Only then does it save the format 2 vault as the next version, in one atomic replace.
 
-The command then prints a line starting with `Note:` that names the backup. Every existing placeholder fills as before. Listing (`keys`) needs no unlock and does not migrate. A backup file made by the manager's export in format 1 is read as it is when imported and is never rewritten.
+The command then prints a line starting with `Note:` that names the backup, also when the command itself fails afterwards (for example `unlock remove` refusing to remove the last method). Every existing placeholder fills as before. Listing (`keys`) needs no unlock and does not migrate. A backup file made by the manager's export in format 1 is read as it is when imported and is never rewritten.
 
-**Going back.** The format 1 backup is never rotated away, unlike the five newest backups. `privfill restore <version>` puts it back as it was, in format 1, as a new version; an earlier version of privfill can then open it. This version migrates it again the next time it unlocks the vault, and what was saved after the migration is then gone (the migrated vault is kept as a backup in turn). The format 1 backup is ciphertext under the same data key; delete it by hand once it is no longer wanted.
+**Going back.** The format 1 backup is never rotated away, unlike the five newest backups. `privfill restore <version>-format1` (or `privfill restore <version>` when no other backup has that number) puts it back as it was, in format 1, as a new version; an earlier version of privfill can then open it. This version migrates it again the next time it unlocks the vault, and what was saved after the migration is then gone (the migrated vault is kept as a backup in turn). The format 1 backup is ciphertext under the same data key; delete it by hand once it is no longer wanted.
 
 ## Unlocking
 
@@ -140,11 +141,11 @@ The tests use a fake keyring. To check the real one once, with a throwaway vault
 The backups are copies of the vault file: ciphertext, with the same readable attributes (names in format 1), types, update times and visible coordinates. No file the program keeps holds a value in the clear.
 
 ```
-privfill.py restore              list the backups: version, time saved, item count
-privfill.py restore <version>    put that backup back
+privfill.py restore              list the backups: label, time saved, item count
+privfill.py restore <label>      put that backup back
 ```
 
-The list also shows the format 1 vault kept from before the migration, marked as such; it is not counted among the five.
+The label of a backup is its version. The format 1 vault kept from before the migration is listed as `<version>-format1`, marked as such, and is not counted among the five. A vault made anew in the same place counts its versions from 1 again, so a rotated backup can share its number with the pinned one; it is then listed as `<version>-regular`, and neither hides the other. A bare version that two backups share means the one that belongs to the current vault; when that cannot be told (the current vault is missing or damaged, or both belong to it), `restore` changes nothing, exits with code 1 and names the two labels to choose from.
 
 A restored backup becomes a new version (higher than any seen), so it is not mistaken for a rollback, and the vault it replaces becomes a backup in turn. Restoring works when the current vault is damaged or missing, using the backup's own unlock entry. It asks for the passphrase.
 

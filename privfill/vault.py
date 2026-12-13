@@ -47,11 +47,15 @@ TEST_COST = 2 ** 10  # for vaults whose passphrase comes from a test hook
 MAX_COST = 2 ** 20  # a vault file may not ask for more than 1 GiB
 ATTEMPTS = 3  # passphrase tries per run
 NOT_A_VAULT = "the vault file is not in the vault format"
+NOT_MIGRATED = ("the vault was not upgraded to format 2: its old file could not be kept as a backup; "
+                "nothing was changed")
 STATE_FILE = "vault.state.json"  # the newest version of each vault saved here, for rollback detection
 BACKUP_DIR = "backups"
 BACKUP_NAME = re.compile(r"vault-(\d+)(-format1)?\.json")
+BACKUP_LABEL = re.compile(r"(\d+)(-format1|-regular)?")  # how restore names one backup
 KEEP_BACKUPS = 5
 PINNED = "-format1"  # suffix of the backup kept before a migration; it is never rotated away
+REGULAR = "-regular"  # names a rotated backup that shares its version with a pinned one
 SUBJECT = "主体"  # the built-in subject dimension
 SELF = "self"  # the internal identifier of the person themself
 SELF_ALIASES = ["本人", "self"]
@@ -371,34 +375,79 @@ class VaultStore(Store):
 
     # Backups.
 
-    def backups(self):
-        """[(version, saved time, item count)] of the kept backups, newest first. Reads no value."""
+    def kept(self):
+        """Every kept backup, newest first, as {label, version, saved, items, before_format_2}. Reads no value.
+
+        The label names one backup for restore: `<version>` for a rotated backup, `<version>-format1`
+        for the vault kept from before the upgrade to format 2. A rotated backup that shares its
+        version with such a one (a vault made anew in the same place counts from 1 again) is
+        `<version>-regular`, so neither hides the other.
+        """
+        names = self._backup_names()
+        shared = {v for v, pin, _ in names if pin} & {v for v, pin, _ in names if not pin}
         out = []
-        for version, path in self._backup_files():
+        for version, pinned, path in names:
             try:
                 with open(path, encoding="utf8") as f:
-                    vault = json.load(f)
-                count = len(vault["items"])
+                    count = len(json.load(f)["items"])
             except (OSError, ValueError, KeyError, TypeError):
                 count = None
-            out.append((version, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path))), count))
+            label = f"{version}{PINNED}" if pinned else f"{version}{REGULAR}" if version in shared else str(version)
+            out.append({"label": label, "version": version, "items": count, "before_format_2": pinned,
+                        "saved": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path)))})
         return out
+
+    def backups(self):
+        """[(version, saved time, item count)] of every kept backup, newest first. Reads no value."""
+        return [(b["version"], b["saved"], b["items"]) for b in self.kept()]
 
     def pinned(self):
         """The versions of the backups kept from before a migration to format 2. They are never rotated away."""
-        return {version for version, path in self._backup_files() if path.endswith(PINNED + ".json")}
+        return {version for version, pinned, _ in self._backup_names() if pinned}
+
+    def _choose(self, which):
+        """The path of the backup that which (a label, or a version number) names.
+
+        A bare version names the only backup with it. If a pinned and a rotated backup share it, the
+        one that belongs to the current vault is meant; when that cannot be told (the current vault
+        is missing or damaged, or both or neither belong to it) the person has to name one.
+        """
+        m = BACKUP_LABEL.fullmatch(str(which))
+        found = []
+        if m:
+            version, kind = int(m.group(1)), m.group(2)
+            found = [(pin, path) for v, pin, path in self._backup_names() if v == version
+                     and (kind is None or pin == (kind == PINNED))]
+        if not found:
+            raise StoreError("there is no backup of that version; `privfill restore` lists them")
+        if len(found) > 1:
+            current = self._current_id()
+            mine = [f for f in found if current is not None and self._id_of(f[1]) == current]
+            if len(mine) != 1:
+                raise StoreError(f"two backups have version {version} and it cannot be told which belongs to this "
+                                 f"vault: `privfill restore {version}{PINNED}` puts back the vault from before the "
+                                 f"upgrade to format 2, `privfill restore {version}{REGULAR}` the other one")
+            found = mine
+        return found[0][1]
+
+    def _current_id(self):
+        """The identity of the current vault, if its file is there and in the vault format; else None."""
+        if not os.path.exists(self.path):
+            return None
+        try:
+            return self._parse(self.path)["id"]
+        except Damaged:
+            return None
 
     def restore(self, version):
-        """Put the backup of this version back in place, as a new version. Returns its item count.
+        """Put the backup that version names (a number or a label, see kept) back in place, as a new
+        version. Returns its item count.
 
         Works when the current vault is damaged or missing too: the backup's own unlock entry is used.
         A backup in format 1 is put back as it is, so an earlier version of privfill can open it; this
         version migrates it again the next time it unlocks the vault.
         """
-        found = dict(self._backup_files()).get(version)
-        if found is None:
-            raise StoreError("there is no backup of that version")
-        backup = self._parse(found)
+        backup = self._parse(self._choose(version))
         os.makedirs(self.directory or ".", mode=0o700, exist_ok=True)
         with self._locked():
             try:
@@ -447,14 +496,53 @@ class VaultStore(Store):
             self._check_seal(vault)
             if fmt_of(vault) != OLD_FORMAT:
                 return vault
+            try:
+                raw = self._bytes(self.path)  # the very bytes that were checked: these are what the backup must hold
+            except OSError:
+                raise Damaged(NOT_MIGRATED) from None
+            if self._parse_bytes(raw) != vault:
+                raise Damaged("the vault file changed while it was being upgraded to format 2; nothing was changed")
             before = vault["version"]
             upgraded = self._upgraded(vault)
-            self._keep_backup(pinned=True)
+            if self.history:
+                self._pin(raw, before)  # raises, having changed nothing, unless the copy is on disk
             self._save(upgraded, backup=False)  # the pinned copy is its backup
         if self.history:
             self.notice = (f"the vault was upgraded to format {FORMAT}; the file it replaced is kept as backup "
-                           f"version {before} (`privfill restore {before}` puts it back)")
+                           f"{before}{PINNED} (`privfill restore {before}{PINNED}` puts it back)")
         return upgraded
+
+    def _pin(self, raw, version):
+        """Keep the format 1 file as backups/vault-<version>-format1.json, before it is replaced.
+
+        The copy is made from the file, flushed to disk, read back and compared with raw, the bytes the
+        migration checked. On any failure the copy is removed and Damaged raised, so the migration
+        stops with the old file untouched. An existing pinned backup is never overwritten.
+        """
+        target = os.path.join(self.backup_dir, f"vault-{version}{PINNED}.json")
+        created = False
+        try:
+            os.makedirs(self.backup_dir, mode=0o700, exist_ok=True)
+            if os.path.exists(target):
+                if self._bytes(target) == raw:
+                    return  # kept already, by an earlier attempt
+                raise Damaged(f"the vault was not upgraded to format 2: a different backup {version}{PINNED} "
+                              "already exists and is never overwritten; move it out of the backups directory "
+                              "and try again. Nothing was changed")
+
+            def w(tmp):
+                shutil.copyfile(self.path, tmp)
+
+            created = True
+            atomic_write(target, w)
+            os.chmod(target, 0o600)
+            if self._bytes(target) != raw:
+                raise OSError("the backup does not hold the file that was checked")
+        except OSError:
+            if created:
+                with contextlib.suppress(OSError):
+                    os.unlink(target)
+            raise Damaged(NOT_MIGRATED) from None
 
     def _upgraded(self, vault):
         """The format 2 form of a format 1 vault, in memory. Each item keeps its name as its attribute,
@@ -753,16 +841,26 @@ class VaultStore(Store):
 
     def _parse(self, path):
         try:
-            with open(path, encoding="utf8") as f:
-                vault = json.load(f)
+            data = self._bytes(path)
+        except OSError:
+            raise Damaged("the vault file cannot be read") from None
+        return self._parse_bytes(data)
+
+    @staticmethod
+    def _bytes(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def _parse_bytes(self, data):
+        """The vault in data (the bytes of a vault file), checked for shape. Raises Damaged if it is not one."""
+        try:
+            vault = json.loads(data.decode("utf8"))
             known = vault["privfill_vault"]
             if known == OLD_FORMAT:
                 vault.setdefault("version", 0)
             ok = type(known) is int and known in (OLD_FORMAT, FORMAT) and self._valid(vault)
         except (ValueError, KeyError, TypeError, AttributeError):
             known, ok = None, False
-        except OSError:
-            raise Damaged("the vault file cannot be read") from None
         if not ok and type(known) is int and known > FORMAT:
             raise Damaged("the vault file is in a newer format than this version of privfill reads; update privfill")
         if not ok:
@@ -824,17 +922,6 @@ class VaultStore(Store):
                  for n in names if (m := BACKUP_NAME.fullmatch(n))]
         return sorted(found, reverse=True)
 
-    def _backup_files(self):
-        """[(version, path)] of the kept backups, newest first, one per version. A pinned and a rotated
-        backup share a version only if they come from different vaults (a vault made anew in the same
-        place counts from 1 again): the one of the current vault is listed, else the rotated one."""
-        current, out = self._id_of(self.path), {}
-        for version, pinned, path in self._backup_names():
-            rank = (self._id_of(path) == current, not pinned)
-            if version not in out or rank > out[version][1]:
-                out[version] = (path, rank)
-        return sorted(((v, p) for v, (p, _) in out.items()), reverse=True)
-
     @staticmethod
     def _id_of(path):
         """The identity a vault file claims, without checking anything else; None if it has none."""
@@ -845,17 +932,17 @@ class VaultStore(Store):
         except (OSError, ValueError, AttributeError):
             return None
 
-    def _keep_backup(self, pinned=False):
+    def _keep_backup(self):
         """Copy the file about to be replaced into the backups, and drop the oldest rotated ones beyond
         the limit. A pinned backup (the format 1 file before a migration) is never dropped."""
-        if not self.history or (self.keep <= 0 and not pinned) or not os.path.exists(self.path):
+        if not self.history or self.keep <= 0 or not os.path.exists(self.path):
             return
         try:
             version = self._parse(self.path)["version"]
         except Damaged:
             return  # a damaged file is not worth keeping as a backup
         os.makedirs(self.backup_dir, mode=0o700, exist_ok=True)
-        target = os.path.join(self.backup_dir, f"vault-{version}{PINNED if pinned else ''}.json")
+        target = os.path.join(self.backup_dir, f"vault-{version}.json")
 
         def w(tmp):
             shutil.copyfile(self.path, tmp)

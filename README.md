@@ -121,7 +121,7 @@ privfill.py render <master> <output>   fill a copy of a master
 privfill.py fill <file>...             fill files in place
 privfill.py pack <archive> <file>...   bundle files into a zip archive
 privfill.py verify                     check the activity log
-privfill.py restore [<version>]        list the vault's backups (and the one from before an upgrade),
+privfill.py restore [<label>]          list the vault's backups (and the one from before an upgrade),
                                        or put one back
 privfill.py migrate [<old file>]       move an earlier version's plain-text file into the vault
 privfill.py audit <path>...            look for stored values in files (names and counts only)

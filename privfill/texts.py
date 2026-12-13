@@ -23,7 +23,7 @@ ever contains a value.
   privfill.py pack <archive> <file>...   bundle files into a zip archive
                                          (every path may contain placeholders)
   privfill.py verify                     check the activity log was not altered
-  privfill.py restore [<version>]        list the vault's backups, or put one back
+  privfill.py restore [<label>]          list the vault's backups, or put one back
   privfill.py audit [--min-length N] [--window] <path>...
                                          look for stored values in files; reports item
                                          names, counts and numbered locations only

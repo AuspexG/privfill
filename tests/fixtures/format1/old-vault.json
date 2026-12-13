@@ -1,0 +1,85 @@
+{
+ "privfill_vault": 1,
+ "id": "9bec47f446b9e6428006e11269326c7c",
+ "version": 11,
+ "unlock": [
+  {
+   "method": "passphrase",
+   "kdf": "scrypt",
+   "n": 1024,
+   "r": 8,
+   "p": 1,
+   "salt": "LSJ5N5jpU8CXwVkmGD0HpQ==",
+   "nonce": "PU6fVJ1dOeBx3Qk8",
+   "wrapped_key": "vOsq6rQ0MgwzJxhAl4/bzmd7mpPGUif/3vnUpIU150oAjRi69hAoaX5bTLoNFkjl"
+  },
+  {
+   "method": "keyring",
+   "nonce": "d8twBmieAAwzbgSh",
+   "wrapped_key": "RtorUFFFj1RYllooozdnBmeJ/qmoBk3ttfX1W8RUxA53r9s+BU2ws6LyRNoMTOSU"
+  }
+ ],
+ "items": [
+  {
+   "name": "name",
+   "type": "text",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "rac6VA/SzI92eNLe",
+   "ciphertext": "0Hj+qcbHA3AaJseJbIWZ+mInbjPCIhgu"
+  },
+  {
+   "name": "地址",
+   "type": "text",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "BDuZLEnu353nZ2gL",
+   "ciphertext": "XeZwPU6i1gazPkpLqRKW7MpCvfG6qHC1AaWRc+fk6QRM7Rnqwr18dGunQYFlh/m9"
+  },
+  {
+   "name": "birthday",
+   "type": "date",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "Yd5u5Vyu9VkMCnn4",
+   "ciphertext": "d7IZnIMgGioFPZzB54+g9kSBzYq2LI/xKNw="
+  },
+  {
+   "name": "phone",
+   "type": "phone",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "A26EqRrRAUj1u8wG",
+   "ciphertext": "ezi06+U1ZR/qBh0d87XDvwfeEzXDBXXklXPs"
+  },
+  {
+   "name": "id number",
+   "type": "id_card",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "LcUZnWr/2Lk+peSA",
+   "ciphertext": "K/6gm9meymIAFhlEfQc1qnGKAU6NK/Kg8jFTwaVyz2vwsQ=="
+  },
+  {
+   "name": "email",
+   "type": "email",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "fxASsEsOTjyENaEg",
+   "ciphertext": "Q2f/FIdNdDDeIeJ+tQDgNMR3zj/6FJyAPbFmFreEzx0=",
+   "sensitivity": "high"
+  },
+  {
+   "name": "height",
+   "type": "number",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "s+FQ+AzSIyOAm9sg",
+   "ciphertext": "XkVnjHo/fNWpWmFyo8bNtHTQfw=="
+  },
+  {
+   "name": "size",
+   "type": "choice",
+   "updated": "2026-12-13T14:34:20Z",
+   "nonce": "muiLV4YDhDlgrBHF",
+   "ciphertext": "BsV8LpnMSoLUUk3MkSPwMRU="
+  }
+ ],
+ "seal": {
+  "nonce": "LEjBLdPqfIvj/Nja",
+  "tag": "ICVUC4PmVJnVx12hM+zrqg=="
+ }
+}

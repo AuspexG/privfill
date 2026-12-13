@@ -84,7 +84,7 @@ class TestDefaults(KeyringCase):
 
 class TestSwitching(KeyringCase):
     def items(self):
-        return [[i[k] for k in ("name", "nonce", "ciphertext")] for i in self.vault()["items"]]
+        return [[i[k] for k in ("attribute", "nonce", "ciphertext", "hidden")] for i in self.vault()["items"]]
 
     def test_keyring_to_passphrase_and_back_without_re_encrypting(self):
         s = self.store()

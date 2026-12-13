@@ -358,20 +358,25 @@ def run_cmd(argv, store, registry=None):
         return cmd_precommit(argv[2:])
     if cmd == "restore":
         if len(argv) > 3 or not hasattr(store, "backups"):
-            print("Usage: restore [<version>]" if len(argv) > 3 else "This store keeps no backups.")
+            print("Usage: restore [<label>]" if len(argv) > 3 else "This store keeps no backups.")
             return 1
-        kept = store.backups()
+        kept = store.kept() if hasattr(store, "kept") else [
+            {"label": str(v), "version": v, "saved": t, "items": n, "before_format_2": False}
+            for v, t, n in store.backups()]
         if len(argv) == 2:
-            RESULT.update(backups=[{"version": v, "saved": t, "items": n} for v, t, n in kept])
+            RESULT.update(backups=kept)
             if not kept:
                 print("No backups are kept yet.")
-            for v, t, n in kept:
-                print(f"version {v}: saved {t}, " + (f"{n} item(s)" if n is not None else "unreadable"))
+            for b in kept:
+                n = b["items"]
+                print(f"version {b['label']}: saved {b['saved']}, " + (f"{n} item(s)" if n is not None else "unreadable")
+                      + (", the vault as it was before the upgrade to format 2 (always kept)"
+                         if b["before_format_2"] else ""))
             return 0
-        if not argv[2].isdigit() or int(argv[2]) not in [v for v, _, _ in kept]:
+        if argv[2] not in [b["label"] for b in kept] and not (argv[2].isdigit() and int(argv[2]) in [b["version"] for b in kept]):
             print("Failed: there is no backup of that version. `restore` with no argument lists them.")
             return 1
-        n = store.restore(int(argv[2]))
+        n = store.restore(argv[2] if hasattr(store, "kept") else int(argv[2]))
         EVENTS.append(("restore", {}, None))
         RESULT.update(restored=n)
         print(f"Restored the backup as the current vault: {n} item(s). The vault it replaced was kept as a backup.")
@@ -556,21 +561,35 @@ def run_without_traceback(argv, store, log=None, registry=None):
             registry = Registry(os.path.join(store.directory, FILE_NAME))
         LOG[0] = log
         code = run_cmd(argv, store, registry)
-        if getattr(store, "notice", None):
-            print(f"Note: {store.notice}.")
+        say_notice(store)
         if log and EVENTS:  # also after a partial failure: what did happen is recorded
             logged = log_events(log)
             code = code or logged
         return code
     except StoreError as e:
         print(f"Failed: {e}.")
+        say_notice(store)  # e.g. the vault was upgraded on unlocking, and the command then refused
         return e.code
     except KeyboardInterrupt:
         print("Interrupted; the command did not finish.")
+        say_notice(store)
         return 1
     except Exception as e:
         print(f"Failed: unexpected error ({type(e).__name__}); see the exit code.")
+        say_notice(store)
         return 1
+
+
+def say_notice(store):
+    """Print what the person should know about how the store was set up or changed, once. A store
+    kept open (the MCP server) does not repeat it. Never fails: it runs on the error paths too."""
+    try:
+        notice = getattr(store, "notice", None)
+        if notice:
+            store.notice = None
+            print(f"Note: {notice}.")
+    except Exception:
+        pass
 
 
 def guard(registry=None):

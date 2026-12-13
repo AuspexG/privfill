@@ -1,0 +1,50 @@
+{
+ "passphrase": "format one 口令 for tests",
+ "items": [
+  [
+   "name",
+   "text",
+   "Jane Roe"
+  ],
+  [
+   "地址",
+   "text",
+   "示例路 1 号 ｜ Ünit 2 🏠"
+  ],
+  [
+   "birthday",
+   "date",
+   "2005-03-04"
+  ],
+  [
+   "phone",
+   "phone",
+   "13800138000"
+  ],
+  [
+   "id number",
+   "id_card",
+   "11010519491231002X"
+  ],
+  [
+   "email",
+   "email",
+   "jane@example.com"
+  ],
+  [
+   "height",
+   "number",
+   "175"
+  ],
+  [
+   "size",
+   "choice",
+   "M"
+  ]
+ ],
+ "tag": "P2F1kk6uTekU55UN:rknrbwvf35fBJCbihE98Ig==",
+ "tag_parts": [
+  "output",
+  "report.txt"
+ ]
+}

@@ -102,7 +102,7 @@ class VaultCase(unittest.TestCase):
 
     @staticmethod
     def item(vault, name):
-        return next(i for i in vault["items"] if i["name"] == name)
+        return next(i for i in vault["items"] if i["attribute"] == name)
 
 
 class TestRoundTrip(VaultCase):
@@ -167,7 +167,7 @@ class TestUnlocking(VaultCase):
     def test_names_types_and_update_times_are_readable_in_the_file(self):
         self.seed()
         vault = json.loads(self.raw())
-        self.assertEqual([(i["name"], i["type"]) for i in vault["items"]], [(n, t) for n, t, _ in ITEMS])
+        self.assertEqual([(i["attribute"], i["type"]) for i in vault["items"]], [(n, t) for n, t, _ in ITEMS])
         for i in vault["items"]:
             self.assertRegex(i["updated"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
@@ -246,7 +246,7 @@ class TestTampering(VaultCase):
 
     def test_a_renamed_item_is_detected(self):
         self.seed()
-        self.edit(lambda v: self.item(v, "phone").update(name="mobile"))
+        self.edit(lambda v: self.item(v, "phone").update(attribute="mobile"))
         self.assert_damaged("mobile")
 
     def test_an_altered_type_is_detected(self):
@@ -285,7 +285,7 @@ class TestTampering(VaultCase):
 
         def ruin_others(vault):
             for i in vault["items"]:
-                if i["name"] != "phone":
+                if i["attribute"] != "phone":
                     i["ciphertext"] = i["ciphertext"][::-1]
 
         self.edit_sealed(ruin_others)
@@ -381,7 +381,7 @@ class TestCommands(VaultCase):
     def test_entered_items_are_encrypted_with_their_types_and_fill_documents(self):
         self.enter()
         vault = json.loads(self.raw())
-        self.assertEqual([(i["name"], i["type"]) for i in vault["items"]], [(n, t) for n, t, _ in ITEMS])
+        self.assertEqual([(i["attribute"], i["type"]) for i in vault["items"]], [(n, t) for n, t, _ in ITEMS])
         master = self.file("m.md", "{{name}} / {{地址}} / {{birthday|年月日}}")
         rc, out = self.tool("--json", "render", master, self.file("o.md"))
         self.assertEqual(rc, 0, out)
@@ -438,7 +438,7 @@ class TestCommands(VaultCase):
 
         def ruin_others(vault):
             for i in vault["items"]:
-                if i["name"] != "phone":
+                if i["attribute"] != "phone":
                     i["ciphertext"] = i["ciphertext"][::-1]
 
         self.edit_sealed(ruin_others)

@@ -85,7 +85,7 @@ class TestLevels(SensitivityCase):
         self.store().raise_level("name", "high")
         with open(self.vault, encoding="utf8") as f:
             vault = json.load(f)
-        next(i for i in vault["items"] if i["name"] == "name")["sensitivity"] = "low"
+        next(i for i in vault["items"] if i["attribute"] == "name")["sensitivity"] = "low"
         with open(self.vault, "w", encoding="utf8") as f:
             json.dump(vault, f)
         with self.assertRaises(Damaged):

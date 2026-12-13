@@ -109,7 +109,11 @@ def missing(e, store):
 
 
 def used(counter):
-    return ", ".join(f"{k} x{n}" for k, n in counter.items())
+    """`name x2, 性别 x1 (derived from 身份证号)`: a derived use is counted as `source|step` (filling.derived_key)."""
+    def one(k, n):
+        source, _, step = k.partition("|")
+        return f"{step} x{n} (derived from {source})" if step else f"{k} x{n}"
+    return ", ".join(one(k, n) for k, n in counter.items())
 
 
 def available(store):

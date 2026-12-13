@@ -14,6 +14,7 @@ chosen so that no fragment of them appears in the program's own messages by coin
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -61,9 +62,13 @@ def fragments(value):
     return {value[i:i + FRAGMENT] for i in range(len(value) - FRAGMENT + 1)}
 
 
+# An ID number whose embedded date is not a real one (31 June), with a valid check digit; added by odd_id_number.
+ODD_ID = "990101198706311239"
 # The same details as a format or a careless retyping would write them.
 VARIANTS = ["1987.06.15", "1987/06/15", "19870615", "1987年6月15日", "QWYZBEK VORPLUX", "qwyzbek vorplux"]
-SECRETS = sorted(set().union(*(fragments(v) for v in [*STORED.values(), *REFUSED.values(), *VARIANTS])))
+SECRETS = sorted(set().union(*(fragments(v) for v in [*STORED.values(), *REFUSED.values(), *VARIANTS, ODD_ID])))
+# The sex an ID number holds is a value too, but too short to find by fragments: looked for as a word.
+SEX_WORD = re.compile(r"(?<![a-z])(fe)?male(?![a-z])|[男女]", re.I)
 
 
 class World:
@@ -84,6 +89,12 @@ class World:
         self.write("no-such-item.md", "{{name}} {{shoe size}}\n")
         self.write("id-master.md", "{{name}} {{id number}} {{id number|last4}}\n")  # high sensitivity
         self.write("bad-format.md", "{{name|YYYY-MM-DD}} {{birthday|sideways}}\n")
+        # Derived values (high, like the ID number), and derivations that cannot apply.
+        self.write("derived.md", "{{id number|生日|年月日}} {{id number|sex}} {{id number|性别}} {{id number|birthday}}\n")
+        self.write("derived-bad.md", "{{birthday|生日}} {{name|sex}} {{phone|性别}}\n")
+        self.write("derived-late.md", "{{id number|last6|生日}} {{id number|性别|YYYY}}\n")
+        self.write("derived-odd.md", "{{odd id|生日}} {{odd id|性别}}\n")
+        self.write("derived-as-value.md", "{{id number|1987-06-15|生日}} {{990101198706151239|性别}}\n")
         # An output that is filled a second time: its braces now hold values, not item names.
         self.write("filled-twice.md", "\\textbf{{Qwyzbek Vorplux}} {{ 99955509264 }}\n")
         self.write("value-as-format.md", "{{name|Qwyzbek Vorplux}} {{birthday|1987.06.15 at noon}}\n")
@@ -124,6 +135,10 @@ class World:
         return p.returncode, p.stdout.decode("utf8", "replace"), p.stderr.decode("utf8", "replace")
 
     # Ways to break the store itself.
+    def odd_id_number(self):
+        rc, _, _ = self.run_tool(["form", spec({"name": "odd id", "type": "id_card"})], answers={"odd id": ODD_ID})
+        self.case.assertEqual(rc, 0, "adding an ID number with an impossible date failed")
+
     def corrupt_store(self):
         with open(self.data, "ab") as f:
             f.write(b"\n| broken | \xff\xfe\x80 |\n\x00")
@@ -218,6 +233,7 @@ def spec(*fields, **top):
 ONE = spec({"name": "name", "required": True})
 FILES = ["filled-twice.md", "value-as-format.md", "value-as-name.json", "master.md", "no-such-item.md", "bad-format.md", "broken.json", "broken.docx", "not-utf8.md",
          "bad-xml.docx", "missing.docx", "unreadable.md", "locked/master.md", "absent.md", "out", ""]
+DERIVED = ["derived.md", "derived-bad.md", "derived-late.md", "derived-as-value.md"]
 LOG_BREAKS = ["log_holds_a_value", "log_is_garbage", "log_is_locked", "log_is_a_directory"]
 STORE_BREAKS = ["corrupt_store", "truncate_store", "alter_store", "store_is_not_a_vault", "lock_store",
                 "store_is_a_directory"]
@@ -314,6 +330,11 @@ SCENARIOS = {
         scenario("render", "master.md", "locked/{{name}}.md"),
         scenario("render", "master.md", "out"),
         scenario("render", "master.md", "out/" + "{{id number}}" * 40 + ".md"),  # name too long
+        *[scenario("render", f, "out/{{id number|生日}}_{{id number|sex}}.md", env=c)
+          for f in DERIVED for c in (CONFIRM_YES, CONFIRM_NO)],
+        scenario("render", "master.md", "out/{{birthday|性别}}.md", env=CONFIRM_YES),
+        scenario("render", "master.md", "out/{{odd id|生日}}.md", before="odd_id_number", env=CONFIRM_YES),
+        scenario("render", "derived-odd.md", "out/a.md", before="odd_id_number", env=CONFIRM_YES),
         *with_broken_store("render", "master.md", "out/{{name}}.md"),
     ],
     "fill": [
@@ -323,6 +344,8 @@ SCENARIOS = {
         *[scenario("fill", f) for f in FILES],
         scenario("fill", *FILES),
         scenario("fill", "{{name}}.md"),
+        *[scenario("fill", f, env=c) for f in DERIVED for c in (CONFIRM_YES, CONFIRM_NO)],
+        scenario("fill", "derived-odd.md", before="odd_id_number", env=CONFIRM_YES),
         *with_broken_store("fill", "master.md", "no-such-item.md"),
     ],
     # The window is drawn off-screen into a picture and closed at once, never shown.
@@ -418,6 +441,10 @@ SCENARIOS = {
         scenario("pack", "out/a.zip", "master.md", "master.md"),
         scenario("pack", "master.md", "master.md"),
         scenario("pack", "out/{{shoe size}}.zip", "master.md"),
+        scenario("pack", "out/{{id number|生日|年月日}}_{{id number|性别}}.zip", "derived.md", env=CONFIRM_YES),
+        scenario("pack", "out/{{id number|sex}}.zip", "master.md", env=CONFIRM_NO),
+        scenario("pack", "out/{{name|sex}}.zip", "master.md", env=CONFIRM_YES),
+        scenario("pack", "out/{{odd id|生日}}.zip", "master.md", before="odd_id_number", env=CONFIRM_YES),
         scenario("pack", "out/a.zip", "{{name}}.md"),
         scenario("pack", "{{name}}/{{email}}/a.zip", "master.md"),
         scenario("pack", "locked/{{name}}.zip", "master.md"),
@@ -444,6 +471,7 @@ class TestNoValueEscapes(unittest.TestCase):
                 leaked = [s for s in SECRETS if s in text]
                 # Say which stream leaked, never what: a failing test's report is output too.
                 self.assertFalse(leaked, f"{len(leaked)} value fragment(s) in {name} of {where}")
+                self.assertIsNone(SEX_WORD.search(text), f"a derived sex in {name} of {where}")
             self.assertNotIn("Traceback", err, f"an exception escaped from {where}")
             self.assertIn(rc, (0, 1, 2, 3, 4, 5, 6, 7), where)
             # guard answers through its exit code alone and mcp speaks its own protocol: both ignore --json

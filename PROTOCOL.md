@@ -97,10 +97,13 @@ Every item has a level. Without `sensitivity` in the protocol it follows the typ
 
 ```
 {{item name}}
-{{item name|format}}
+{{item name|step}}
+{{item name|step|step|...}}
 ```
 
-Whitespace just inside the braces is ignored. The name must match an item exactly. If it does not exist the command fails with exit code 2 and lists the available names; nothing is left blank or guessed.
+Whitespace just inside the braces and around each `|` is ignored. The name must match an item exactly. If it does not exist the command fails with exit code 2 and lists the available names; nothing is left blank or guessed.
+
+A step is a format (3.2) or a derivation (3.3). Steps run left to right, each on the result of the one before: `{{身份证号|生日|年月日}}` takes the birthday out of the ID number, then writes it as `2005年3月4日`. An empty step changes nothing.
 
 ### 3.2 Formats
 
@@ -111,9 +114,24 @@ Whitespace just inside the braces is ignored. The name must match an item exactl
 | `firstN` (or `前N位`) | any | `first3` gives `138` |
 | `lastN` (or `后N位`) | any | `last4` gives `8000` |
 
-A format that does not apply to the item fails with exit code 2.
+A format that does not apply to what it receives fails with exit code 2.
 
-### 3.3 Where substitution happens
+### 3.3 Derived values
+
+Some details are held in another item. A derivation computes such a detail when filling, keeps it in memory for that one run and never stores it.
+
+| Step | Applies to | Result |
+|---|---|---|
+| `生日` or `birthday` | `id_card` | the birthday held in characters 7 to 14, as a date (`2005-03-04`), so any date format may follow |
+| `性别` or `sex` | `id_card` | the sex held in the 17th digit: odd `男`, even `女` for `性别`; `male`, `female` for `sex` |
+
+English step names ignore case. A derivation must be the first step. On an item of another type, or on an ID number whose embedded date is not a real date, it fails with exit code 2 and nothing is written.
+
+A derived value has the sensitivity of the item it comes from: `{{身份证号|性别}}` asks for the same local confirmation (2.4) as `{{身份证号}}`, and the window names the ID number item.
+
+The report names the source of every derived use, never the value: `Filled 性别 x1 (derived from 身份证号)`. In `--json` results a derived use is counted under `source|step`, for example `{"身份证号|性别": 1}`; no item name contains `|`, so the two kinds of key cannot be confused.
+
+### 3.4 Where substitution happens
 
 | File | Handling |
 |---|---|
@@ -157,7 +175,7 @@ Every file that `render`, `fill` or `pack` fills or writes is recorded, by path 
 |---|---|
 | 0 | Success |
 | 1 | Usage or runtime error |
-| 2 | A placeholder names an item that does not exist, or a format does not apply |
+| 2 | A placeholder names an item that does not exist, or a format or derivation does not apply |
 | 3 | The person cancelled the form |
 | 4 | The entry protocol is invalid |
 | 5 | The vault was not unlocked: the person entered a wrong passphrase, or the keyring holds no key for it |
@@ -183,8 +201,8 @@ With `--json` before the subcommand, the output is one JSON object:
 | `keys` | `items`: array of item names |
 | `form`, `add` | `items`: one entry per field with `name`, `status`, `type`, `placeholder`, `stored` |
 | `fill` | `files`: one entry per file with `index`, `ok`, `used` |
-| `render` | `used`: `{item name: count}` |
-| `pack` | `packed`: the number of files in the archive; `used`: `{item name: count}` |
+| `render` | `used`: `{item name: count}`; a derived use is counted under `source\|step` (3.3) |
+| `pack` | `packed`: the number of files in the archive; `used`: `{item name: count}`, derived uses as for `render` |
 | `init` | `created` |
 | `verify` | `intact`, `records` |
 | `unlock` | `methods`: the enrolled methods; `keyring_available` when listing |
@@ -255,7 +273,7 @@ The protocol version is an integer. Adding optional keys or new types does not c
 
 ## 8. Activity log
 
-Every command that changes something appends one record to `activity.log` in the same protected directory as the data file: `form` and `add` (item names with `created`, `updated` or `unchanged`), `render` and `pack` (item names with the number of times each was used, in the file content and in the paths), and `fill` (one record per file actually filled). A command that fails appends nothing, except that `fill` still records the files it did fill before a later file failed. Reading commands (`keys`, `protocol`, `verify`, `init`) append nothing.
+Every command that changes something appends one record to `activity.log` in the same protected directory as the data file: `form` and `add` (item names with `created`, `updated` or `unchanged`), `render` and `pack` (item names with the number of times each was used, in the file content and in the paths; a derived use under `source|step`, section 3.3), and `fill` (one record per file actually filled). A command that fails appends nothing, except that `fill` still records the files it did fill before a later file failed. Reading commands (`keys`, `protocol`, `verify`, `init`) append nothing.
 
 A record is one JSON line: `seq`, `time` (UTC), `command`, `items`, `master` (SHA-256 of the master's content before filling, or null), `prev` (hash of the previous record) and `hash`. It holds no value and no path, and files are never named. `privfill verify` recomputes the chain, so an edited, deleted or reordered record is reported by its position.
 

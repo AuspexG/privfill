@@ -88,7 +88,8 @@ TOOLS = [
         "title": "Fill a master into an output",
         "description": "Copy a master (a document with {{placeholders}}) to the output path and fill it with the "
                        "stored values, locally. The master stays untouched. Do not read the output; judge it by the "
-                       "result. Result: `used`, a map of item name to count. " + EXIT_CODES,
+                       "result. Result: `used`, a map of item name to count (a derived use, such as {{id|生日}}, is "
+                       "counted as `source|step`). " + EXIT_CODES,
         "inputSchema": {
             "type": "object", "additionalProperties": False, "required": ["master", "output"],
             "properties": {
@@ -104,7 +105,7 @@ TOOLS = [
         "description": "Bundle files into a zip archive, each under its base name. Every path may contain "
                        "placeholders, so outputs can be named without knowing a value. The files are only read; "
                        "an archive already at that path is replaced. Result: `packed`, the number of files, and "
-                       "`used`, a map of item name to count. " + EXIT_CODES,
+                       "`used`, a map of item name to count (a derived use is counted as `source|step`). " + EXIT_CODES,
         "inputSchema": {
             "type": "object", "additionalProperties": False, "required": ["archive", "files"],
             "properties": {

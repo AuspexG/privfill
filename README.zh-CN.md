@@ -69,6 +69,7 @@ cd privfill
 - 撤销对设置的修改：`./install.sh --claude-remove`。详见 [docs/zh-CN/claude-code.md](docs/zh-CN/claude-code.md)。
 - 把防护配置放到助手改不了的位置：`tools/managed-settings-wizard.sh`（[docs/managed-settings.md](docs/managed-settings.md)，英文）。
 - 其他助手：只运行 `./install.sh`，再把 [AGENT_GUIDE.md](AGENT_GUIDE.md)（英文）里的规则交给助手。
+- 升级：旧版本建立的保险库会在某个命令第一次解锁它时转换成当前格式。所有占位符的填写结果不变，程序会打印一行 `Note:` 说明这件事，旧文件留作备份，可以用 `privfill.py restore` 恢复（[docs/vault.md](docs/vault.md#migration-from-format-1)，英文）。
 
 ## 一次使用，从你这边看
 
@@ -118,7 +119,7 @@ privfill.py render <母版> <成品路径>   填充母版的副本
 privfill.py fill <文件>...             就地填充
 privfill.py pack <压缩包> <文件>...    把文件打包成 zip
 privfill.py verify                     检查操作日志是否被改动
-privfill.py restore [<版本>]           列出保险库的备份，或恢复其中一个
+privfill.py restore [<版本>]           列出保险库的备份（包括升级前的那份），或恢复其中一个
 privfill.py migrate [<旧文件>]         把旧版本的明文数据文件移入保险库
 privfill.py audit <路径>...            在文件里查找已存的值（只报项目名和次数）
 privfill.py audit --transcripts        在助手的会话记录里查找
@@ -166,7 +167,7 @@ privfill 自身的保证针对的是它的输出：任何命令都不会打印�
 | Bash 沙箱（可选） | shell 读取数据目录，由操作系统拦截 | `./install.sh --claude-sandbox` |
 | 托管设置（可选） | 助手削弱自己的规则：规则放在只有 root 能改的文件里（[docs/managed-settings.md](docs/managed-settings.md)，英文） | `tools/managed-settings-wizard.sh` |
 | 本地确认 | 未经你同意就使用高敏感项（例如证件号）：会先弹出本地窗口问你 | 自动 |
-| 加密保险库 | 拿到文件却没有密钥的人：只能看到项目名，看不到内容 | 自动 |
+| 加密保险库 | 拿到文件却没有密钥的人：只能看到项目名和类型，看不到内容，也看不出是谁的信息 | 自动 |
 
 仍然防不住的：
 

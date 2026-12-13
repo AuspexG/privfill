@@ -361,12 +361,15 @@ def run_cmd(argv, store, registry=None):
             print("Usage: restore [<version>]" if len(argv) > 3 else "This store keeps no backups.")
             return 1
         kept = store.backups()
+        pinned = store.pinned() if hasattr(store, "pinned") else set()
         if len(argv) == 2:
-            RESULT.update(backups=[{"version": v, "saved": t, "items": n} for v, t, n in kept])
+            RESULT.update(backups=[{"version": v, "saved": t, "items": n, "before_format_2": v in pinned}
+                                   for v, t, n in kept])
             if not kept:
                 print("No backups are kept yet.")
             for v, t, n in kept:
-                print(f"version {v}: saved {t}, " + (f"{n} item(s)" if n is not None else "unreadable"))
+                print(f"version {v}: saved {t}, " + (f"{n} item(s)" if n is not None else "unreadable")
+                      + (", the vault as it was before the upgrade to format 2 (always kept)" if v in pinned else ""))
             return 0
         if not argv[2].isdigit() or int(argv[2]) not in [v for v, _, _ in kept]:
             print("Failed: there is no backup of that version. `restore` with no argument lists them.")
@@ -558,6 +561,7 @@ def run_without_traceback(argv, store, log=None, registry=None):
         code = run_cmd(argv, store, registry)
         if getattr(store, "notice", None):
             print(f"Note: {store.notice}.")
+            store.notice = None  # said once: a store kept open (the MCP server) does not repeat it
         if log and EVENTS:  # also after a partial failure: what did happen is recorded
             logged = log_events(log)
             code = code or logged

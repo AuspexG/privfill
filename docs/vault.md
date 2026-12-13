@@ -4,11 +4,11 @@ Items are kept in an encrypted vault: one file, `~/.privfill/vault.json` unless 
 
 ## Format
 
-The vault is a JSON file with mode 600 in a directory with mode 700.
+The vault is a JSON file with mode 600 in a directory with mode 700. This is format 2; a vault in format 1 is migrated the first time it is unlocked (see [Migration from format 1](#migration-from-format-1)).
 
 ```json
 {
- "privfill_vault": 1,
+ "privfill_vault": 2,
  "id": "3f0c...  32 hex characters, random, the vault identity",
  "version": 7,
  "unlock": [
@@ -25,12 +25,23 @@ The vault is a JSON file with mode 600 in a directory with mode 700.
    "wrapped_key": "base64, the data key encrypted under the passphrase-derived key"
   }
  ],
+ "dimensions": [
+  {"name": "主体", "kind": "subject", "hidden": true}
+ ],
+ "subjects": [
+  {"id": "self", "nonce": "base64, 12 bytes", "aliases": "base64, the subject's aliases, encrypted"}
+ ],
  "items": [
   {
-   "name": "date of birth",
+   "id": "9a1b...  16 hex characters, random, the item identity",
+   "attribute": "date of birth",
    "type": "date",
    "updated": "2026-01-02T03:04:05Z",
    "sensitivity": "high   (optional; absent means the default for the type, see PROTOCOL.md 2.4)",
+   "coords": {},
+   "order": 1,
+   "preferred": false,
+   "hidden": {"nonce": "base64, 12 bytes", "ciphertext": "base64, the hidden coordinates, encrypted"},
    "nonce": "base64, 12 bytes",
    "ciphertext": "base64, the value and its authentication tag"
   }
@@ -42,22 +53,44 @@ The vault is a JSON file with mode 600 in a directory with mode 700.
 | Part | How it is made |
 |---|---|
 | Data key | 32 random bytes, generated when the vault is created. It encrypts every item and never changes. |
-| Item | The value as UTF-8, encrypted with AES-256-GCM under the data key and a fresh random nonce each time it is written. The associated data is the JSON array `["privfill", 1, "item", id, name, type, updated]`. |
+| Item | One value with an attribute and coordinates (terms as in `GLOSSARY.md`). The value as UTF-8 is encrypted with AES-256-GCM under the data key and a fresh random nonce each time it is written. The associated data is the JSON array `["privfill", 2, "item", vault id, item id, attribute, type, updated, coords, order, preferred]`, where `coords` is the list of `[dimension, coordinate]` pairs of `coords`, sorted. |
+| Coordinates | Coordinates on a visible dimension are stored readable in `coords`. Coordinates on a hidden dimension are encrypted together in `hidden`, as a JSON object, under their own nonce and the associated data `["privfill", 2, "coords", ...]` with the same parts as the value. Matching an item decrypts its coordinates, never its value. An item without a coordinate on the subject dimension belongs to the person (`self`). |
+| Order, preferred | `order` counts from 1 among the items of one attribute and subject; `preferred` marks the item used when several match. Both are in the associated data. |
+| Subjects | One entry per subject: an internal identifier in the clear (`self` is the person) and the subject's aliases as an encrypted JSON list, with the associated data `["privfill", 2, "subject", vault id, subject id]`. Items name their subject by the identifier, never by an alias. |
+| Dimensions | Name, kind (`subject`, `time`, `source` or `custom`) and whether the dimension is hidden. The subject dimension `主体` is always there and hidden by default. A name or coordinate may not contain `\|`, `{`, `}`, `=` or a newline. |
 | Keyring secret | 32 random bytes kept in the desktop keyring (Secret Service) under the attributes `application = privfill`, `vault = <id>`. It wraps the data key; the associated data is `["privfill", 1, "key", id, "keyring"]`. |
 | Unlock key | Derived from the passphrase with scrypt (`n` = 2^17, `r` = 8, `p` = 1: about 128 MiB of memory per guess) and a random salt. |
+| Wrapped key | The data key encrypted with AES-256-GCM under the unlock key. The associated data is `["privfill", 1, "key", id, method, kdf, n, r, p, salt]`. Wrapped keys keep the number 1 they were made with, so the migration leaves them as they are. |
 | Version | Counts up by one on every save. |
-| Seal | An AES-256-GCM tag under the data key over `["privfill", 1, "seal", id, version, unlock entry, [[name, type, updated, nonce, ciphertext(, sensitivity)], ...]]`, so a level cannot be lowered by editing the file. It is checked whenever the vault is unlocked. |
-| Wrapped key | The data key encrypted with AES-256-GCM under the unlock key. The associated data is `["privfill", 1, "key", id, method, kdf, n, r, p, salt]`. |
+| Seal | An AES-256-GCM tag under the data key over `["privfill", 2, "seal", id, <the whole file but the seal, as canonical JSON>]`: sorted keys, ASCII escapes, no spaces. Nothing in the file can be changed, added or removed without the data key, including a sensitivity level, a dimension's visibility or a subject. It is checked whenever the vault is unlocked. |
 
 Three things follow from this layout.
 
-- **Each item stands alone.** A command decrypts only the items it uses. A render that fills one placeholder decrypts one item.
-- **Nothing can be moved.** Because the vault identity, the name, the type and the update time are part of what is authenticated, changing any of them, or putting one item's ciphertext under another item or into another vault, makes decryption fail. The command stops with exit code 1 and names the item.
+- **Each item stands alone.** A command decrypts only the items it uses: the coordinates of the items of one attribute to find the right one, and that one value. A render that fills one placeholder decrypts one value.
+- **Nothing can be moved.** Because the vault identity, the item identity, the attribute, the type, the update time, the visible coordinates, the order and the preferred mark are part of what is authenticated, changing any of them, moving one of them to another item, or putting one item's ciphertext or hidden coordinates under another item or into another vault, makes decryption fail, even for someone who could seal the file again. The command stops with exit code 1 and names the attribute.
 - **Unlock methods can change.** Each entry in `unlock` wraps the same data key, so adding, removing or changing a method rewrites `unlock` (in one atomic save, covered by the seal) and leaves every item as it is. A method is a class with `wrap` and `unwrap`; see `Unlock` in `privfill/vault.py` and `KeyringUnlock` in `privfill/keyring.py`.
 
-- **The list is sealed.** The seal covers every item and the version together, so removing, adding or reordering an entry, or raising the version, makes every command that unlocks the vault stop with exit code 1.
+- **The file is sealed.** The seal covers every item and the version together, so removing, adding or reordering an entry, or raising the version, makes every command that unlocks the vault stop with exit code 1.
 
-Names, types and update times are stored readable, so `privfill keys` works without the passphrase and without the encryption library. They are checked when an item is decrypted, not when it is listed.
+Attributes, types, update times and visible coordinates are stored readable, so `privfill keys` works without the passphrase and without the encryption library. They are checked when an item is decrypted and by the seal, not when they are listed.
+
+Until later versions let commands ask for coordinates, every command reads and writes the person's own item of an attribute: the only one, or the preferred one if there are several. If several match and none is preferred, the command stops with exit code 2 and names the attribute.
+
+### Migration from format 1
+
+Format 1 stored one item per name (`"name"` instead of `"attribute"`), with no coordinates, order, preferred mark, subjects or dimensions; its item associated data was `["privfill", 1, "item", id, name, type, updated]` and its seal covered the identity, version, unlock entries and items only.
+
+The first command of this version that unlocks a format 1 vault migrates it, before it does anything else:
+
+1. It checks the format 1 seal. A vault that fails it is not migrated: the command stops with exit code 1 and the file stays as it is, so a change made without the key is never sealed over.
+2. It takes the writers' lock and reads the file again. If another process migrated it meanwhile, that result is used and nothing else happens: two commands unlocking an old vault at once migrate it once.
+3. It builds the format 2 vault in memory: each item keeps its name as its attribute, its type, update time and sensitivity, gets a new item identity, the subject `self`, order 1 and no preferred mark, and is encrypted again under the new associated data. The identity, the version and the unlock entries are kept, so the keyring entry, the passphrase and any confirmation granted before the migration still work. The subjects table gets `self` with the aliases `本人` and `self`.
+4. It reads every item of the new vault back the way the commands will, and compares it with the old value, the attribute list and the sensitivity levels. On any difference it stops with exit code 1 and changes nothing.
+5. It copies the format 1 file to `backups/vault-<version>-format1.json` and saves the format 2 vault as the next version, in one atomic replace.
+
+The command then prints a line starting with `Note:` that names the backup. Every existing placeholder fills as before. Listing (`keys`) needs no unlock and does not migrate. A backup file made by the manager's export in format 1 is read as it is when imported and is never rewritten.
+
+**Going back.** The format 1 backup is never rotated away, unlike the five newest backups. `privfill restore <version>` puts it back as it was, in format 1, as a new version; an earlier version of privfill can then open it. This version migrates it again the next time it unlocks the vault, and what was saved after the migration is then gone (the migrated vault is kept as a backup in turn). The format 1 backup is ciphertext under the same data key; delete it by hand once it is no longer wanted.
 
 ## Unlocking
 
@@ -104,12 +137,14 @@ The tests use a fake keyring. To check the real one once, with a throwaway vault
 | The vault is replaced by an older copy | `vault.state.json` beside the vault records the newest version saved on this machine. A vault with a lower version stops every command with exit code 1 and a message pointing to `restore`. The version cannot be raised without the data key, because the seal covers it. |
 | The vault is damaged or a change must be undone | Before each save the file being replaced is copied to `backups/vault-<version>.json`. The newest five are kept. |
 
-The backups are copies of the vault file: ciphertext, with the same readable names, types and update times. No file the program keeps holds a value in the clear.
+The backups are copies of the vault file: ciphertext, with the same readable attributes (names in format 1), types, update times and visible coordinates. No file the program keeps holds a value in the clear.
 
 ```
 privfill.py restore              list the backups: version, time saved, item count
 privfill.py restore <version>    put that backup back
 ```
+
+The list also shows the format 1 vault kept from before the migration, marked as such; it is not counted among the five.
 
 A restored backup becomes a new version (higher than any seen), so it is not mistaken for a rollback, and the vault it replaces becomes a backup in turn. Restoring works when the current vault is damaged or missing, using the backup's own unlock entry. It asks for the passphrase.
 
@@ -117,7 +152,7 @@ A restored backup becomes a new version (higher than any seen), so it is not mis
 
 ## Exported backups
 
-`privfill.py manage` can export every item to a new file in this same format, with the data key wrapped under a passphrase chosen for the backup (so a backup does not depend on the unlock method or the machine it came from) and import it again. The export refuses to overwrite a file and is written in one step. A backup holds the same things the vault file does, and the same limits apply: names, types, update times and value lengths are readable without its passphrase, and a forgotten backup passphrase cannot be recovered. Importing asks before replacing items that exist.
+`privfill.py manage` can export every item to a new file in this same format, with the data key wrapped under a passphrase chosen for the backup (so a backup does not depend on the unlock method or the machine it came from) and import it again. The export refuses to overwrite a file and is written in one step. A backup holds the same things the vault file does, and the same limits apply: attributes, types, update times, visible coordinates and value lengths are readable without its passphrase, and a forgotten backup passphrase cannot be recovered. Importing asks before replacing items that exist.
 
 ## Upgrading from the plain-text data file
 
@@ -149,7 +184,7 @@ A changed item is noticed the next time it is used, so a value cannot be silentl
 
 ## What it does not protect
 
-- **What the file shows without the passphrase**: how many items there are, their names, their types, when each was last changed, and the length of each value in bytes.
+- **What the file shows without the passphrase**: how many items there are, their attributes, their types, when each was last changed, their visible coordinates, order and preferred marks, the length of each value and of each item's hidden coordinates in bytes, and how many subjects and dimensions there are (but not the aliases of a subject, nor which subject an item belongs to while the subject dimension is hidden).
 - **A weak passphrase.** The key derivation makes each guess slow and memory-hungry; it cannot make a short or common passphrase strong.
 - **The machine while you use it.** A program running as you can watch the passphrase being typed, replace the privfill program, or read the memory of the running process. Encryption at rest does not help against that.
 - **A caller that sets up its own vault.** The test hook `PRIVFILL_PASSPHRASE_TEST` takes the passphrase from the environment, for vaults of fake data. It refuses any vault inside `~/.privfill`, but a caller that ignores the rules could point `PRIVFILL_VAULT` elsewhere and create a vault whose passphrase it knows. The sign is that you were never asked to choose a passphrase.

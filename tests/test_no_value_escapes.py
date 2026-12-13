@@ -14,6 +14,7 @@ chosen so that no fragment of them appears in the program's own messages by coin
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,8 +26,11 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "privfill.py")
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from format1 import write_format1  # noqa: E402
 from privfill.cli import COMMANDS  # noqa: E402
+from privfill.vault import PassphraseUnlock, VaultStore  # noqa: E402
 
 PASSPHRASE = "plum-anvil-seventeen-kite"  # made up; typed by the test hook, never by a person
 FRAGMENT = 4  # a run of this many characters of a value counts as a leak
@@ -153,6 +157,44 @@ class World:
         with open(self.data, "w", encoding="utf8") as f:
             json.dump({"items": {"name": STORED["name"]}, "note": "{{name}}"}, f)
 
+    # Vaults of another format: a format 1 vault is migrated by the first command that unlocks it.
+    def format1_store(self):
+        """The seeded vault replaced by a format 1 vault holding the same values."""
+        types = {f["name"]: f.get("type", "text") for f in SPEC["fields"]}
+        os.unlink(self.data)
+        shutil.rmtree(self.path("store", "backups"), ignore_errors=True)  # backups of the seeded vault
+        write_format1(self.data, [(n, types[n], v) for n, v in STORED.items()],
+                      PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10), levels={"name": "high"})
+
+    def format1_store_altered(self):
+        """A format 1 vault in which every ciphertext was tampered with: it must not be migrated."""
+        self.format1_store()
+        self.alter_store()
+
+    def format1_store_migrated(self):
+        """A format 1 vault that a first command has migrated; its format 1 file is backup version 3."""
+        self.format1_store()
+        rc, _, _ = self.run_tool(["render", "master.md", "out/first.md"])
+        self.case.assertEqual(rc, 0, "migrating the format 1 vault failed")
+
+    def store_from_a_newer_version(self):
+        with open(self.data, encoding="utf8") as f:
+            vault = json.load(f)
+        vault["privfill_vault"] = 3
+        with open(self.data, "w", encoding="utf8") as f:
+            json.dump(vault, f)
+
+    def coordinates_moved(self):
+        """The hidden coordinates of two items swapped and the vault sealed again, as only the key's
+        holder could: each item's own associated data has to catch it."""
+        store = VaultStore(self.data, PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10))
+        vault = store._opened()
+        a, b = vault["items"][0], vault["items"][2]
+        a["hidden"], b["hidden"] = b["hidden"], a["hidden"]
+        vault["seal"] = store._seal(vault, store._data_key)
+        with open(self.data, "w", encoding="utf8") as f:
+            json.dump(vault, f)
+
     def lock_store(self):
         os.chmod(self.data, 0)
 
@@ -237,6 +279,17 @@ def with_broken_store(*args, **kw):
     return [*(scenario(*args, before=b, **kw) for b in STORE_BREAKS), scenario(*args, env=WRONG_PASSPHRASE, **kw)]
 
 
+OTHER_FORMATS = ["format1_store", "format1_store_altered", "format1_store_migrated", "store_from_a_newer_version",
+                 "coordinates_moved"]
+
+
+def with_other_formats(*args, **kw):
+    """The run against a format 1 vault (sound, tampered with, or migrated already), one from a newer
+    version, and a format 2 vault whose items' coordinates were moved."""
+    return [*(scenario(*args, before=b, **kw) for b in OTHER_FORMATS),
+            scenario(*args, before="format1_store", **dict(kw, env=dict(kw.get("env") or {}, **WRONG_PASSPHRASE)))]
+
+
 # command -> the hostile runs it must survive without printing a value
 SCENARIOS = {
     "help": [scenario("help"), scenario("-h"), scenario("--help", "{{name}}"), scenario()],
@@ -249,7 +302,7 @@ SCENARIOS = {
     "keys": [scenario("keys"), scenario("keys", "{{name}}"), *with_broken_store("keys"),
              scenario("keys", env={"PRIVFILL_VAULT": "not-utf8.md"}),
              scenario("keys", env={"PRIVFILL_VAULT": "broken.json"}),
-             scenario("keys", env={"PRIVFILL_VAULT": "value-as-name.json"})],
+             scenario("keys", env={"PRIVFILL_VAULT": "value-as-name.json"}), *with_other_formats("keys")],
     "form": [
         scenario("form"),
         scenario("form", ONE, ONE),
@@ -283,6 +336,7 @@ SCENARIOS = {
         scenario("form", ONE, answers={"name": {"nested": REFUSED["name"]}}),
         *with_broken_store("form", json.dumps(SPEC), answers=STORED),
         *with_broken_store("form", json.dumps(SPEC), answers=dict(STORED, name=REFUSED["name"])),
+        *with_other_formats("form", json.dumps(SPEC), answers=dict(STORED, name=REFUSED["name"])),
     ],
     "add": [
         scenario("add"),
@@ -296,6 +350,7 @@ SCENARIOS = {
         scenario("add", "name", answers={"name": REFUSED["name"]}),
         scenario("add", "nickname", answers={"nickname": REFUSED["name"]}),
         *with_broken_store("add", "name", answers={"name": REFUSED["name"]}),
+        *with_other_formats("add", "nickname", answers={"nickname": REFUSED["name"]}),
     ],
     "render": [
         scenario("render", "id-master.md", "out/{{id number}}.md", env=CONFIRM_NO),
@@ -315,6 +370,7 @@ SCENARIOS = {
         scenario("render", "master.md", "out"),
         scenario("render", "master.md", "out/" + "{{id number}}" * 40 + ".md"),  # name too long
         *with_broken_store("render", "master.md", "out/{{name}}.md"),
+        *with_other_formats("render", "id-master.md", "out/{{name}}.md", env=CONFIRM_YES),
     ],
     "fill": [
         scenario("fill", "id-master.md", env=CONFIRM_NO),
@@ -324,6 +380,7 @@ SCENARIOS = {
         scenario("fill", *FILES),
         scenario("fill", "{{name}}.md"),
         *with_broken_store("fill", "master.md", "no-such-item.md"),
+        *with_other_formats("fill", "master.md", "no-such-item.md"),
     ],
     # The window is drawn off-screen into a picture and closed at once, never shown.
     "manage": [
@@ -332,6 +389,7 @@ SCENARIOS = {
         scenario("manage", env=dict(SHOT, PRIVFILL_MANAGER_SCRIPT='[{"select": "name"}, {"reveal": true}]')),
         *(scenario("manage", before=b, env=SHOT) for b in STORE_BREAKS),
         scenario("manage", env=dict(SHOT, **WRONG_PASSPHRASE)),
+        *(scenario("manage", before=b, env=SHOT) for b in OTHER_FORMATS),
     ],
     # Standard input is empty, so the server ends at once; tests/test_mcp_server.py drives the tools.
     "mcp": [
@@ -356,6 +414,8 @@ SCENARIOS = {
         scenario("unlock", "add", "keyring", env=FAKE_KEYRING),
         *with_broken_store("unlock"),
         *with_broken_store("unlock", "change", "passphrase"),
+        *with_other_formats("unlock"),
+        *with_other_formats("unlock", "add", "keyring", env=FAKE_KEYRING),
     ],
     # Every file of the world holds values in some form; the names and paths do too.
     "audit": [
@@ -370,6 +430,7 @@ SCENARIOS = {
         scenario("audit", "--transcripts", "."),
         scenario("audit", "--transcripts"),
         *with_broken_store("audit", "."),
+        *with_other_formats("audit", "."),
     ],
     "precommit": [
         scenario("precommit"),
@@ -399,6 +460,9 @@ SCENARIOS = {
         scenario("restore", "1", "2"),
         *with_broken_store("restore"),
         *with_broken_store("restore", "1"),
+        *with_other_formats("restore"),
+        *with_other_formats("restore", "3"),
+        scenario("restore", "3", before=["format1_store_migrated", "alter_store"]),
     ],
     "verify": [
         scenario("verify"),
@@ -423,6 +487,7 @@ SCENARIOS = {
         scenario("pack", "locked/{{name}}.zip", "master.md"),
         scenario("pack", "out", "master.md"),
         *with_broken_store("pack", "out/{{name}}.zip", "master.md"),
+        *with_other_formats("pack", "out/{{name}}.zip", "master.md", env=CONFIRM_YES),
     ],
 }
 NOT_COMMANDS = [scenario("frobnicate"), scenario("{{name}}"), scenario("--json"), scenario("--json", "--json"),

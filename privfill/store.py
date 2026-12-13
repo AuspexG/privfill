@@ -50,6 +50,9 @@ class Store:
         """Make the store exist, empty, if it does not. Returns True if it was created."""
         raise NotImplementedError
 
+    # A name here is an item's attribute (GLOSSARY.md). Until commands can ask for coordinates, read,
+    # write and delete act on the person's own item of that attribute, and names lists each attribute once.
+
     def names(self):
         """The names of all stored items, in stored order."""
         raise NotImplementedError

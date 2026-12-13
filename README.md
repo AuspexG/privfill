@@ -69,6 +69,7 @@ This puts the program in `~/.privfill` (the vault is created there the first tim
 - Undo the settings change: `./install.sh --claude-remove`. Details: [docs/claude-code.md](docs/claude-code.md).
 - Keep the guard where the assistant cannot change it: `tools/managed-settings-wizard.sh` ([docs/managed-settings.md](docs/managed-settings.md)).
 - Other assistants: run `./install.sh` alone, then give the assistant the rules in [AGENT_GUIDE.md](AGENT_GUIDE.md).
+- Upgrading: a vault made by an earlier version is converted to the current format the first time a command unlocks it. Every placeholder fills as before, a `Note:` line says so, and the old file is kept as a backup that `privfill.py restore` can put back ([docs/vault.md](docs/vault.md#migration-from-format-1)).
 
 ## A session, from your side
 
@@ -120,7 +121,8 @@ privfill.py render <master> <output>   fill a copy of a master
 privfill.py fill <file>...             fill files in place
 privfill.py pack <archive> <file>...   bundle files into a zip archive
 privfill.py verify                     check the activity log
-privfill.py restore [<version>]        list the vault's backups, or put one back
+privfill.py restore [<version>]        list the vault's backups (and the one from before an upgrade),
+                                       or put one back
 privfill.py migrate [<old file>]       move an earlier version's plain-text file into the vault
 privfill.py audit <path>...            look for stored values in files (names and counts only)
 privfill.py audit --transcripts        the same over assistant session transcripts
@@ -168,7 +170,7 @@ privfill's own guarantee is about its output: no command prints a value, so noth
 | Bash sandbox (optional) | Shell reads of the data directory, stopped by the operating system | `./install.sh --claude-sandbox` |
 | Managed settings (optional) | The assistant weakening its own rules: they live in a file only root can change ([docs/managed-settings.md](docs/managed-settings.md)) | `tools/managed-settings-wizard.sh` |
 | Local confirmation | A high-sensitivity item, such as an ID number, being used without your say: a local window asks you first | automatic |
-| Encrypted vault | Someone who gets the file without the key: they learn item names, not values | automatic |
+| Encrypted vault | Someone who gets the file without the key: they learn item names and types, not values or whose details they are | automatic |
 
 What is left:
 

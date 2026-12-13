@@ -7,10 +7,12 @@ coordinates, order and preferred marks cannot be moved between items unnoticed.
 Fake data only. Every vault lives in a temporary directory, HOME points into it, and the person's
 own data directory, vault and keyring are never touched.
 """
+import errno
 import glob
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,7 @@ from format1 import FIXTURE, fixture, write_format1  # noqa: E402
 from privfill.keyring import FakeService, KeyringUnlock  # noqa: E402
 from privfill.manager import Manager  # noqa: E402
 from privfill.store import Damaged  # noqa: E402
+from privfill import atomic as atomic_module  # noqa: E402
 from privfill import vault as vault_module  # noqa: E402
 from privfill.store import StoreError  # noqa: E402
 from privfill.vault import (BACKUP_DIR, NOT_MIGRATED, SELF, SUBJECT, Ambiguous, PassphraseUnlock,  # noqa: E402
@@ -356,10 +359,10 @@ class TestTheOldFileIsKeptBeforeItIsReplaced(Case):
         original = self.copy_fixture()
         real = vault_module.atomic_write
 
-        def full(path, writer):
+        def full(path, writer, **kw):
             if path == self.pinned_path():
                 raise OSError(28, "injected: no space left on device")
-            real(path, writer)
+            real(path, writer, **kw)
 
         self.assert_not_migrated(original, mock.patch.object(vault_module, "atomic_write", full))
 
@@ -416,6 +419,212 @@ class TestTheOldFileIsKeptBeforeItIsReplaced(Case):
             f.write(original)
         self.assertEqual(self.store().read("name"), VALUES["name"])
         self.assertEqual(self.vault()["privfill_vault"], 2)
+
+
+class Fault:
+    """One I/O step of the backup stage that fails with an errno, while the patch is active.
+
+    Steps are told apart by what they act on (the backups directory, the vault's directory, a file
+    in the backups directory, the pinned backup), never by call counts, so the test does not
+    depend on how many other reads and writes happen around them.
+    """
+
+    def __init__(self, case, step, code=errno.EIO):
+        self.case, self.step, self.code = case, step, code
+        self.hit = []
+        self.patches = []
+
+    def fail(self):
+        self.hit.append(self.step)
+        raise OSError(self.code, f"injected at {self.step}")
+
+    def same(self, fd_or_path, path):
+        try:
+            a = os.fstat(fd_or_path) if isinstance(fd_or_path, int) else os.stat(fd_or_path)
+            b = os.stat(path)
+        except OSError:
+            return False
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+    def in_backups(self, fd):
+        """Whether fd is a regular file in the backups directory (the temporary copy, or the pinned one)."""
+        backups = self.case.backups()
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or not os.path.isdir(backups):
+            return False
+        return any(self.same(fd, os.path.join(backups, n)) for n in os.listdir(backups))
+
+    def __enter__(self):
+        case, step = self.case, self.step
+        real_fsync, real_open, real_replace = os.fsync, os.open, os.replace
+        real_copy, real_makedirs, real_chmod = shutil.copyfile, os.makedirs, os.chmod
+
+        def fsync(fd):
+            if step == "fsync the backup file" and self.in_backups(fd):
+                self.fail()
+            if step == "fsync the backups directory" and self.same(fd, case.backups()):
+                self.fail()
+            if step == "fsync the vault's directory" and self.same(fd, case.store_dir()):
+                self.fail()
+            if step == "fsync every directory" and stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.fail()
+            return real_fsync(fd)
+
+        def open_(path, flags, *args, **kw):
+            if step == "open the backups directory to sync it" and os.path.isdir(path) \
+                    and self.same(path, case.backups()):
+                self.fail()
+            return real_open(path, flags, *args, **kw)
+
+        def replace(src, dst, *args, **kw):
+            if step == "rename the backup into place" and dst == case.pinned_path():
+                self.fail()
+            return real_replace(src, dst, *args, **kw)
+
+        def copyfile(src, dst, *args, **kw):
+            if step == "write the backup":
+                self.fail()
+            return real_copy(src, dst, *args, **kw)
+
+        def makedirs(path, *args, **kw):
+            if step == "make the backups directory" and os.path.abspath(path) == case.backups():
+                self.fail()
+            return real_makedirs(path, *args, **kw)
+
+        def chmod(path, mode, *args, **kw):
+            if step == "set the backup's mode" and path == case.pinned_path():
+                self.fail()
+            return real_chmod(path, mode, *args, **kw)
+
+        real_bytes = VaultStore._bytes
+
+        def bytes_of(path):
+            if step == "read the backup back" and path == case.pinned_path():
+                self.fail()
+            return real_bytes(path)
+
+        self.patches = [mock.patch("os.fsync", fsync), mock.patch("os.open", open_), mock.patch("os.replace", replace),
+                        mock.patch.object(vault_module.shutil, "copyfile", copyfile),
+                        mock.patch("os.makedirs", makedirs), mock.patch("os.chmod", chmod),
+                        mock.patch.object(VaultStore, "_bytes", staticmethod(bytes_of))]
+        for p in self.patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc):
+        for p in reversed(self.patches):
+            p.stop()
+
+
+class TestEveryBackupStepMustSucceed(Case):
+    """Parameterised fault injection over the backup stage of the migration, on a synthetic vault.
+    Each I/O step fails in turn; every time the migration stops, the old file keeps its bytes, the
+    vault is not in format 2 and nothing says a backup was kept. A step the platform reports as not
+    supported (syncing a directory on some file systems) is the one failure that is tolerated."""
+
+    NEW = ["make the backups directory", "fsync the vault's directory", "write the backup", "fsync the backup file",
+           "rename the backup into place", "fsync the backups directory", "open the backups directory to sync it",
+           "set the backup's mode", "read the backup back"]
+    REUSED = ["fsync the vault's directory", "fsync the backup file", "fsync the backups directory",
+              "open the backups directory to sync it"]
+
+    def setUp(self):
+        super().setUp()
+        write_format1(self.path, ITEMS, PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10), version=3)
+        self.original = self.bytes()
+
+    def backups(self):
+        return os.path.join(self.dir, "store", BACKUP_DIR)
+
+    def store_dir(self):
+        return os.path.join(self.dir, "store")
+
+    def pinned_path(self):
+        return os.path.join(self.backups(), "vault-3-format1.json")
+
+    def keep_an_identical_backup(self):
+        os.makedirs(self.backups(), mode=0o700)
+        with open(self.pinned_path(), "wb") as f:
+            f.write(self.original)
+
+    def assert_stopped(self, step, reused=False):
+        store = self.store()
+        with Fault(self, step) as fault:
+            with self.assertRaises(Damaged, msg=step) as caught:
+                store.read("name")
+        self.assertTrue(fault.hit, f"the fault at {step!r} was never reached")
+        self.assertEqual(str(caught.exception), NOT_MIGRATED, step)
+        self.assertEqual(self.bytes(), self.original, step)
+        self.assertEqual(self.vault()["privfill_vault"], 1, step)
+        self.assertIsNone(store.notice, step)
+        left = sorted(os.listdir(self.backups())) if os.path.isdir(self.backups()) else []
+        self.assertEqual(left, ["vault-3-format1.json"] if reused else [], step)  # no copy, no temporary file
+        if reused:
+            with open(self.pinned_path(), "rb") as f:
+                self.assertEqual(f.read(), self.original, step)
+        # With the fault gone the next unlock migrates.
+        again = self.store()
+        self.assertEqual(again.read("name"), VALUES["name"], step)
+        self.assertIn("upgraded to format 2", again.notice)
+        with open(self.pinned_path(), "rb") as f:
+            self.assertEqual(f.read(), self.original, step)
+
+    def test_each_step_of_a_new_backup_failing_stops_the_migration(self):
+        for step in self.NEW:
+            with self.subTest(step=step):
+                self.setUp_again()
+                self.assert_stopped(step)
+
+    def test_each_step_of_reusing_an_identical_backup_failing_stops_the_migration(self):
+        for step in self.REUSED:
+            with self.subTest(step=step):
+                self.setUp_again()
+                self.keep_an_identical_backup()
+                self.assert_stopped(step, reused=True)
+
+    def setUp_again(self):
+        shutil.rmtree(os.path.join(self.dir, "store"), ignore_errors=True)
+        write_format1(self.path, ITEMS, PassphraseUnlock(lambda kind: PASSPHRASE, cost=2 ** 10), version=3)
+        self.original = self.bytes()
+
+    def test_a_platform_that_cannot_sync_a_directory_still_migrates(self):
+        for code in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            for reused in (False, True):
+                with self.subTest(errno=errno.errorcode[code], reused=reused):
+                    self.setUp_again()
+                    if reused:
+                        self.keep_an_identical_backup()
+                    store = self.store()
+                    with Fault(self, "fsync every directory", code) as fault:
+                        self.assertEqual(store.read("name"), VALUES["name"])
+                    self.assertTrue(fault.hit)
+                    self.assertEqual(self.vault()["privfill_vault"], 2)
+                    self.assertIn("upgraded to format 2", store.notice)
+                    with open(self.pinned_path(), "rb") as f:
+                        self.assertEqual(f.read(), self.original)
+
+    def test_other_writes_still_tolerate_a_failed_directory_sync(self):
+        """Only the migration's backup is held to the strict rule; every other write behaves as before."""
+        self.store().read("name")  # migrated, without faults
+        store = self.store()
+        with Fault(self, "fsync every directory") as fault:
+            self.assertFalse(store.write("city", "Example Town"))
+            target = os.path.join(self.dir, "plain.txt")
+
+            def w(tmp):
+                with open(tmp, "w") as f:
+                    f.write("x")
+
+            atomic_module.atomic_write(target, w)
+        self.assertTrue(fault.hit)
+        self.assertEqual(self.store().read("city"), "Example Town")
+
+    def test_the_strict_directory_sync_raises_everything_but_unsupported(self):
+        with Fault(self, "fsync every directory", errno.EIO):
+            with self.assertRaises(OSError):
+                atomic_module.fsync_dir(self.dir)
+            atomic_module.fsync_dir_if_possible(self.dir)
+        with Fault(self, "fsync every directory", errno.EINVAL):
+            atomic_module.fsync_dir(self.dir)
 
 
 class TestBackupsThatShareAVersion(Case):

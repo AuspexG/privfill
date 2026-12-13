@@ -35,7 +35,7 @@ import re
 import shutil
 import time
 
-from .atomic import atomic_write, fsync_dir, temp_prefix
+from .atomic import atomic_write, fsync_dir, fsync_dir_if_possible, temp_prefix
 from .store import Cancelled, Damaged, Locked, MissingLibrary, Store, StoreError
 
 FORMAT = 2  # the format new and migrated vaults are written in
@@ -268,7 +268,7 @@ class VaultStore(Store):
                 f.write(self._dump(vault))
                 f.flush()
                 os.fsync(f.fileno())
-            fsync_dir(self.directory or ".")
+            fsync_dir_if_possible(self.directory or ".")
             self._remember(vault)
         self._data_key = key
         return True
@@ -506,26 +506,45 @@ class VaultStore(Store):
             upgraded = self._upgraded(vault)
             if self.history:
                 self._pin(raw, before)  # raises, having changed nothing, unless the copy is on disk
-            self._save(upgraded, backup=False)  # the pinned copy is its backup
-        if self.history:
-            self.notice = (f"the vault was upgraded to format {FORMAT}; the file it replaced is kept as backup "
-                           f"{before}{PINNED} (`privfill restore {before}{PINNED}` puts it back)")
+            try:
+                self._save(upgraded, backup=False)  # the pinned copy is its backup
+            finally:
+                # Said whenever the file was replaced, also if a later step of the save failed.
+                if self.history and self._id_of(self.path) == vault["id"] and self._format_on_disk() == FORMAT:
+                    self.notice = (f"the vault was upgraded to format {FORMAT}; the file it replaced is kept as "
+                                   f"backup {before}{PINNED} (`privfill restore {before}{PINNED}` puts it back)")
         return upgraded
+
+    def _format_on_disk(self):
+        """The format number the vault file claims, or None if it cannot be read. Decides only whether
+        the upgrade is reported, never what is written."""
+        try:
+            return json.loads(self._bytes(self.path).decode("utf8")).get("privfill_vault")
+        except (OSError, ValueError, AttributeError):
+            return None
 
     def _pin(self, raw, version):
         """Keep the format 1 file as backups/vault-<version>-format1.json, before it is replaced.
 
         The copy is made from the file, flushed to disk, read back and compared with raw, the bytes the
-        migration checked. On any failure the copy is removed and Damaged raised, so the migration
-        stops with the old file untouched. An existing pinned backup is never overwritten.
+        migration checked. Its directory entry must be durable too: the backups directory, and the
+        vault's directory that holds it, are synced, and a failure to sync either counts (unlike for
+        other writes, where a file system that cannot sync a directory is tolerated). On any failure
+        the copy is removed and Damaged raised, so the migration stops with the old file untouched.
+        An existing pinned backup is never overwritten; one with the same bytes is reused, once it
+        is synced the same way.
         """
         target = os.path.join(self.backup_dir, f"vault-{version}{PINNED}.json")
         created = False
         try:
             os.makedirs(self.backup_dir, mode=0o700, exist_ok=True)
+            fsync_dir(self.directory or ".")  # the backups directory's own entry
             if os.path.exists(target):
-                if self._bytes(target) == raw:
-                    return  # kept already, by an earlier attempt
+                if self._bytes(target) == raw:  # kept already, by an earlier attempt: make sure it is on disk
+                    with open(target, "rb") as f:
+                        os.fsync(f.fileno())
+                    fsync_dir(self.backup_dir)
+                    return
                 raise Damaged(f"the vault was not upgraded to format 2: a different backup {version}{PINNED} "
                               "already exists and is never overwritten; move it out of the backups directory "
                               "and try again. Nothing was changed")
@@ -534,7 +553,7 @@ class VaultStore(Store):
                 shutil.copyfile(self.path, tmp)
 
             created = True
-            atomic_write(target, w)
+            atomic_write(target, w, strict=True)
             os.chmod(target, 0o600)
             if self._bytes(target) != raw:
                 raise OSError("the backup does not hold the file that was checked")
